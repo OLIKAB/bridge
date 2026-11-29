@@ -5,7 +5,8 @@
 #   ./build.sh --dist     also create a .zip and a .dmg for sharing in dist/
 #   ./build.sh --release  --dist, signed and notarized, then publish them as the GitHub release Bridge
 #                         updates itself from (raise VERSION below and commit it first; UPDATE_REPO picks
-#                         the repository, NOTARY_PROFILE the notarytool profile, "bridge" by default)
+#                         the repository, NOTARY_PROFILE the notarytool profile, "bridge" by default),
+#                         and point the Homebrew cask in HOMEBREW_TAP at them
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -196,6 +197,23 @@ if [[ "$MODE" == "--dist" ]]; then
         gh release create "bridge-v${VERSION}" "$ZIP" "$DMG" --target "$BRIDGE_RELEASE_COMMIT" \
             --repo "$UPDATE_REPO" --title "Bridge ${VERSION}" --generate-notes
         echo "Released Bridge ${VERSION} on $UPDATE_REPO; running copies offer the update within six hours, or at once from Settings."
+
+        # `brew install --cask olikab/tap/bridge` installs the zip just released, so the tap's cask gets
+        # its version and checksum. Written through the contents API, so no clone of the tap is needed.
+        # A failure here leaves the release as it is: the cask can be fixed by hand in the tap.
+        HOMEBREW_TAP="${HOMEBREW_TAP:-OLIKAB/homebrew-tap}"
+        ZIP_SHA=$(shasum -a 256 "$ZIP" | cut -d' ' -f1)
+        CASK=$(sed -e "s/@VERSION@/${VERSION}/" -e "s/@SHA256@/${ZIP_SHA}/" scripts/homebrew-cask.rb)
+        # Replacing a file needs the blob it replaces; a first upload has none.
+        CASK_ARGS=(-f message="Bridge ${VERSION}" -f content="$(printf '%s\n' "$CASK" | base64)")
+        if CASK_SHA=$(gh api "repos/${HOMEBREW_TAP}/contents/Casks/bridge.rb" -q .sha 2>/dev/null); then
+            CASK_ARGS+=(-f sha="$CASK_SHA")
+        fi
+        if gh api -X PUT "repos/${HOMEBREW_TAP}/contents/Casks/bridge.rb" "${CASK_ARGS[@]}" >/dev/null; then
+            echo "Updated the Homebrew cask in $HOMEBREW_TAP to ${VERSION}."
+        else
+            echo "Couldn't update the Homebrew cask in $HOMEBREW_TAP: set version and sha256 there by hand." >&2
+        fi
     else
         echo "To publish: ./build.sh --release"
     fi
