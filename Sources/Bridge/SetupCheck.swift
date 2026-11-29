@@ -47,8 +47,12 @@ final class SetupCheck: ObservableObject {
         var hasClaude: Bool
     }
 
+    /// Asked again while a check ran: an agent picked meanwhile has to be checked once that one ends,
+    /// or its row kept the answer for the agent picked before.
+    private var runsAgain = false
+
     func run() {
-        guard !isChecking else { return }
+        guard !isChecking else { runsAgain = true; return }
         isChecking = true
         Task {
             let result = await Task.detached { Self.check() }.value
@@ -61,6 +65,10 @@ final class SetupCheck: ObservableObject {
             hasGitHubCLI = result.hasGitHubCLI
             hasClaude = result.hasClaude
             isChecking = false
+            if runsAgain {
+                runsAgain = false
+                run()
+            }
         }
     }
 
@@ -190,6 +198,8 @@ struct SetupCheckAgainButton: View {
 /// What Bridge needs from the machine, one row each, with a way to fix each one that's missing. Only
 /// the coding agent picked in Settings is checked, and none when "None" is picked.
 struct SetupCheckRows: View {
+    /// Off in Settings once set up, where the agent's fix sits under its picker instead.
+    var includesAgent = true
     @FocusState private var identityFocus: String?
     @ObservedObject private var check = SetupCheck.shared
     @ObservedObject private var agentStatus = AgentStatus.shared
@@ -251,17 +261,8 @@ struct SetupCheckRows: View {
                     Button("Log in to GitLab…") { terminal(GitHosts.gitLab.loginCommand) }
                 }
             }
-            let agent = Agent.current
-            if agentStatus.agentChoice != CodingAgents.none {
-            row(agent.name, check.claude) {
-                if check.hasClaude, let login = agent.loginCommand {
-                    Button("Log in to \(agent.name)…") { terminal(login) }
-                } else if !check.hasClaude, let install = agent.installCommand {
-                    Button("Install \(agent.name) and log in…") { terminal(install) }
-                } else if !check.hasClaude, let url = agent.installURL {
-                    Button("Get \(agent.name)…") { NSWorkspace.shared.open(url) }
-                }
-            }
+            if includesAgent, agentStatus.agentChoice != CodingAgents.none {
+                row(Agent.current.name, check.claude) { AgentSetupFix() }
             }
     }
 
@@ -297,6 +298,30 @@ struct SetupCheckRows: View {
 
     private func isOK(_ state: SetupCheck.State) -> Bool {
         if case .ok = state { true } else { false }
+    }
+
+    private func terminal(_ command: String) {
+        DevWorkspace.runInTerminal(command, in: NSHomeDirectory(), kind: "setup")
+    }
+}
+
+/// The way to set up the picked agent: install it (its installer in a terminal, or its web page when it
+/// has none) or, installed, log in. Shared by the checklist and the line under Settings' agent picker.
+struct AgentSetupFix: View {
+    /// Whether the agent is there, when the caller already knows; otherwise the checklist's answer.
+    var isInstalled: Bool?
+    @ObservedObject private var check = SetupCheck.shared
+
+    var body: some View {
+        let agent = Agent.current
+        let installed = isInstalled ?? check.hasClaude
+        if installed, let login = agent.loginCommand {
+            Button("Log in to \(agent.name)…") { terminal(login) }
+        } else if !installed, let install = agent.installCommand {
+            Button("Install \(agent.name) and log in…") { terminal(install) }
+        } else if !installed, let url = agent.installURL {
+            Button("Get \(agent.name)…") { NSWorkspace.shared.open(url) }
+        }
     }
 
     private func terminal(_ command: String) {

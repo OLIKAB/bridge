@@ -95,10 +95,11 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--violet); outlin
    text under the button rather than a second pill competing with it (a pill was tried first, and a prompt sign in
    the brand's violet looked like decoration). The trust step is dimmed (Homebrew 7 asks for it before loading any
    tap but its own), what installs in full ink. A click anywhere on it copies; a mint tick for a moment says it
-   worked, and the text can still be selected by hand. Off a Mac, and on phones, it isn't shown. */
+   worked. The text isn't selectable: with `user-select: all` every click that copied also lit the whole command
+   in the selection color, which looked like something had gone wrong. Off a Mac, and on phones, it isn't shown. */
 .brew { margin-top: 16px; display: inline-flex; align-items: center; gap: 10px; max-width: 100%; padding: 4px 6px 4px 10px; border: 0; border-radius: 8px;
   background: none; cursor: pointer; color: rgba(244,244,247,.94); text-shadow: 0 1px 12px rgba(0,0,0,.5); transition: color .2s, background .2s }
-.brew code { font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: all }
+.brew code { font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; -webkit-user-select: none }
 .brew .dim { color: rgba(244,244,247,.58) }
 .brew .copy { flex: none; display: grid; place-items: center; width: 22px; height: 22px; opacity: .6; transition: opacity .2s }
 .brew .copy svg { width: 13px; height: 13px }

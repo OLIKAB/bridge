@@ -235,6 +235,42 @@ struct Placeholder<Actions: View>: View {
 
 // MARK: - Top bar
 
+/// The empty parts of the bars in the title bar's row, acting as a title bar: a double-click does what
+/// the user picked in System Settings › Desktop & Dock (zoom by default, or minimize), and a drag moves
+/// the window. The bars lie over the title bar (`fullSizeContentView`) and took its clicks, so a
+/// double-click there did nothing, unlike in every other Mac app. Put behind a bar's content, so its
+/// buttons and fields still get their own clicks.
+private struct TitleBarArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { AreaView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    final class AreaView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            if event.clickCount == 2 {
+                Self.doubleClick(window)
+            } else {
+                window.performDrag(with: event)
+            }
+        }
+
+        /// `AppleActionOnDoubleClick` holds the choice: "Maximize" (zoom, the default), "Fill" (zoom fills
+        /// the screen too, as the window has no size of its own to zoom to), "Minimize" or "None".
+        private static func doubleClick(_ window: NSWindow) {
+            let global = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain) ?? [:]
+            let action = global["AppleActionOnDoubleClick"] as? String
+                ?? ((global["AppleMiniaturizeOnDoubleClick"] as? Bool) == true ? "Minimize" : "Maximize")
+            switch action {
+            case "Minimize": window.performMiniaturize(nil)
+            case "None": break
+            default: window.performZoom(nil)
+            }
+        }
+    }
+}
+
 /// The title bar's row: the sidebar switch and the panel's prompt line (`ClaudeComposer`), sending to
 /// this repository, with how the agent opens, "Open in", the terminal and send. Exactly the title bar's
 /// height (`MainLayout.barHeight`), so it shares the row with the traffic lights.
@@ -272,6 +308,7 @@ private struct PromptBar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: MainLayout.barHeight)
+        .background { TitleBarArea() }
         .background(.bar)
     }
 
@@ -631,6 +668,7 @@ private struct RepoSidebar: View {
             }
             .padding(.horizontal, 10)
             .frame(height: MainLayout.barHeight)
+            .background { TitleBarArea() }
             .background {
                 // ⌘N and ⌘O as in the panel (⌘R fetches the repository shown, the window's own).
                 Group {

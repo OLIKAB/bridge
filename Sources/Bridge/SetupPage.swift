@@ -117,10 +117,28 @@ struct SettingsPage: View {
                 }
                 section("Coding agent") {
                     row("Agent") { AgentPicker() }
+                    // Picking an agent that isn't there is asking for it, so the way to get it shows right
+                    // under the pick. In "Needs attention" at the page's end it went unseen, and the check
+                    // that would have put it there only ran again while that section showed.
+                    // Not installed is known as soon as the pick is looked up (`AgentStatus`); waiting for the
+                    // whole checklist (git, the GitHub login) kept the line away for seconds. A login that's
+                    // missing only the checklist can tell.
+                    if !isFirstRun, ![CodingAgents.none, CodingAgents.automatic].contains(agent.agentChoice), !agent.info.isInstalled {
+                        agentFix("\(agent.info.name) isn't installed", isInstalled: false)
+                    } else if !isFirstRun, agent.agentChoice != CodingAgents.none, agent.info.isInstalled,
+                              case .missing(let detail) = check.claude {
+                        agentFix(detail, isInstalled: true)
+                    }
                     // The rest only later: a first look is for what has to be decided now, and a page of
                     // switches with good defaults only made it longer.
                     if !isFirstRun, agent.models != nil {
                         row("Model") { ModelPicker() }
+                    } else if !isFirstRun, agent.info.isInstalled {
+                        // Only an agent that says which models the account has gets a picker (Codex). Without
+                        // this line, the picker missing for the others looked like something gone wrong.
+                        row("Model") {
+                            Text("Picked in \(agent.info.name)").foregroundStyle(.secondary)
+                        }
                     }
                     if agent.info.isInstalled {
                         row("Opens in") { TerminalPicker() }
@@ -165,7 +183,7 @@ struct SettingsPage: View {
                 }
                 if !isFirstRun, hasMissing {
                     section("Needs attention", trailing: AnyView(SetupCheckAgainButton())) {
-                        SetupCheckRows()
+                        SetupCheckRows(includesAgent: false)
                     }
                 }
                 if isFirstRun {
@@ -193,12 +211,24 @@ struct SettingsPage: View {
             agent.refresh()
             check.run()
         }
+        // Another agent picked: check that one. The checklist's rows do this too, but they aren't on
+        // the page while nothing is missing.
+        .onChange(of: agent.info) { check.run() }
     }
 
     /// Something the checklist would show a fix for; still checking counts as nothing missing, so the
-    /// section doesn't flash in while the checks run.
+    /// section doesn't flash in while the checks run. The agent's fix is under its picker.
     private var hasMissing: Bool {
-        [check.git, check.identity, check.gitHub, check.claude].contains(where: \.isMissing)
+        [check.git, check.identity, check.gitHub].contains(where: \.isMissing)
+    }
+
+    /// What's missing for the picked agent and the way to fix it, under its picker.
+    private func agentFix(_ detail: String, isInstalled: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            AgentSetupFix(isInstalled: isInstalled).controlSize(.small)
+        }
     }
 
     /// A heading in the sidebar's style (sentence case, grey), the rows under it.
