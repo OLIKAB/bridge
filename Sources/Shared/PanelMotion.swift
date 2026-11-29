@@ -14,7 +14,8 @@ public enum PanelMotion {
     /// Apple's own `.snappy`, as are `disclose` and `page`: the system's preset for quick changes, not a
     /// curve of our own. Own curves (0.28–0.35 s) felt sluggish beside the system's panels.
     public static let arrive = Animation.snappy
-    /// A row opening or folding, its height growing or shrinking with the rows below following.
+    /// A chart switching what it shows, and a list scrolling an opened row into view. (The row itself
+    /// opens and folds at once, see `ExpandedRepo`.)
     public static let disclose = Animation.snappy
     /// A page of the panel pushed in or back.
     public static let page = Animation.snappy
@@ -67,14 +68,6 @@ public extension View {
     /// while the eye is elsewhere in the panel is noticed. The short reveal went by unseen there.
     func arrives() -> some View {
         modifier(Reveal(isOn: true, distance: 10, animation: PanelMotion.arrive))
-    }
-
-    /// For what a row's opening shows (`PanelMotion.disclose`): it stands still where it will be and the
-    /// row's edge, clipped (`clipped()` on the row), uncovers it as the row grows, as Finder's outline
-    /// does. Never faded, so a field or glass button in it never draws black, and kept while the row
-    /// folds over it.
-    func unrollsWithRow() -> some View {
-        transition(Unroll())
     }
 
     /// A disclosure chevron pointing right while closed and down while open, turning between them.
@@ -228,15 +221,6 @@ extension PanelMotion {
 
     @MainActor static var isRevealingInstantly: Bool {
         Date() < instantUntil
-    }
-}
-
-/// Stands still: the row's clipped edge does the uncovering. Half a point of movement between its
-/// phases only so SwiftUI has something to animate, which keeps a removed view until the row has
-/// folded over it (a transition that changes nothing is dropped at once, leaving a blank row shrinking).
-private struct Unroll: Transition {
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        content.offset(y: phase.isIdentity ? 0 : -0.5)
     }
 }
 

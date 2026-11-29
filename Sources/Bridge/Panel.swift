@@ -140,11 +140,15 @@ struct BridgePanel: View {
     /// on every switch (every row, laid out and measured) held the main thread for 70–100 ms, a visible
     /// hitch, and ran everything its `onAppear` does for the panel opening again.
     @State private var built: Set<PanelTab> = []
+    /// The tab whose height the panel takes. It follows `state.tab` in an animation of its own, so the
+    /// panel's height eases to the new tab's as it does when a page opens, while the tab itself swaps at once
+    /// (moved in the same animation, the arriving tab would glide over from where it waits off to the side).
+    @State private var sizedBy: PanelTab?
 
     var body: some View {
         VStack(spacing: 0) {
             StatusLine(store: store)
-            TabStack(shown: state.tab) {
+            TabStack(shown: state.tab, sizedBy: sizedBy ?? state.tab) {
                 if built.contains(.repos) || state.tab == .repos {
                     MenuPanel(store: store).tabPage(isShown: state.tab == .repos)
                         .layoutValue(key: TabStack.Tab.self, value: .repos)
@@ -154,7 +158,16 @@ struct BridgePanel: View {
                         .layoutValue(key: TabStack.Tab.self, value: .servers)
                 }
             }
-            .onChange(of: state.tab, initial: true) { _, tab in built.insert(tab) }
+            .onChange(of: state.tab, initial: true) { _, tab in
+                built.insert(tab)
+                // At once with Reduce Motion, or while the panel is closed, as a page's push.
+                guard sizedBy != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                      state.window?.isVisible == true else {
+                    sizedBy = tab
+                    return
+                }
+                withAnimation(PanelMotion.page) { sizedBy = tab }
+            }
         }
         .frame(width: 460)
         .overlayPreferenceValue(PanelTabsAnchor.self) { anchor in
@@ -199,16 +212,19 @@ private extension View {
 
 /// The panel's tabs, all laid out alike, as large as the one shown, the others placed outside the
 /// window. Being offered the same size whether shown or not, a tab keeps its layout and its layers
-/// through a switch, so switching only moves it: the panel's height follows at once.
+/// through a switch, so switching only moves it. The stack is as tall as `sizedBy`, which follows
+/// `shown` in an animation, so the panel's height eases to the new tab's.
 private struct TabStack: Layout {
     let shown: PanelTab
+    let sizedBy: PanelTab
 
     struct Tab: LayoutValueKey {
         static let defaultValue: PanelTab? = nil
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews.first { $0[Tab.self] == shown }?.sizeThatFits(proposal) ?? .zero
+        let sizing = subviews.first { $0[Tab.self] == sizedBy } ?? subviews.first { $0[Tab.self] == shown }
+        return sizing?.sizeThatFits(proposal) ?? .zero
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

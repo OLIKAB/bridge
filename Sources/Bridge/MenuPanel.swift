@@ -315,7 +315,7 @@ struct MenuPanel: View {
                     .frame(maxWidth: .infinity)
                     .padding(24)
                 }
-                MenuPanelList(maxHeight: 560, onOverflow: { ExpandedRepo.shared.overflow = $0 }) {
+                MenuPanelList(maxHeight: 560) {
                     // Inside the scroll view, so a row picked with the arrow keys can be scrolled to.
                     ScrollViewReader { proxy in
                     // No lines between rows, only room before each group, as in a sidebar: with a line
@@ -358,6 +358,20 @@ struct MenuPanel: View {
                     .padding(.vertical, 6)
                     .onReceive(expansion.$selected.removeDuplicates()) { selected in
                         if let selected { proxy.scrollTo(selected) }
+                    }
+                    // A row opened near the panel's bottom edge would show its details below it, out of
+                    // sight, so the list scrolls just far enough to show the whole row (no anchor: a row
+                    // already in view stays put). Only the scroll view's content moves, never the panel's
+                    // height, so this can be animated where the opening itself can't. After the row has
+                    // been laid out open, or it would only scroll to its folded line.
+                    .onReceive(expansion.$path.dropFirst().removeDuplicates()) { path in
+                        guard let path else { return }
+                        DispatchQueue.main.async {
+                            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                            withAnimation(reduceMotion ? nil : PanelMotion.disclose) {
+                                proxy.scrollTo(path)
+                            }
+                        }
                     }
                     // Where the panel opens (see `onAppear`), once the list is there to scroll.
                     .onChange(of: scrollRequest) { _, request in
@@ -504,27 +518,18 @@ final class ExpandedRepo: ObservableObject {
     @Published private(set) var path: String? {
         didSet {
             guard path != oldValue else { return }
-            // Opening and folding grow and shrink the row, the rows below sliding along, as an outline
-            // in Finder does, but only while the list reaches well past the panel's height: the panel
-            // then stays the same size and only the scroll view's content changes. With a short list
-            // the panel itself would grow and shrink, and `MenuBarExtra`'s window can't be animated
-            // (see CLAUDE.md), so there the row opens at once as before.
-            withAnimation(animatesHeight ? PanelMotion.disclose : nil) {
+            // Opening and folding happen at once, as a menu item's submenu does: no fade, growing row or
+            // uncovering mask. Each of those was tried (a growing row in long lists, a fade or a mask
+            // in short ones, where `MenuBarExtra`'s window can't be animated) and drew the eye to the
+            // motion rather than to what the row shows. Also without an animation from the click.
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
                 oldValue.map { row($0).isExpanded = false }
                 path.map { row($0).isExpanded = true }
             }
         }
     }
-
-    /// How far the list reaches past the panel's height (`MenuPanelList`'s `onOverflow`). Not published:
-    /// only read at the moment a row opens or folds.
-    var overflow: CGFloat = 0
-    var animatesHeight: Bool {
-        overflow > Self.roomToAnimate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
-    /// More than an open row's details and commit field together, so a row folding can't take the
-    /// list below the panel's height mid-animation.
-    private static let roomToAnimate: CGFloat = 400
 
     /// The row picked with ↑/↓ from the prompt field, so the list can be used from the keyboard the way
     /// a list in a Spotlight-like panel is: arrows to pick, Return to act, Esc to back out.
@@ -700,8 +705,8 @@ private struct RepoRow: View {
             .onTapGesture(perform: rowClicked)
 
             if isExpanded {
-                // Uncovered by the growing row when it animates; faded in when it opens at once instead.
-                details.revealsGently(when: !ExpandedRepo.shared.animatesHeight).unrollsWithRow()
+                // There at once (see `ExpandedRepo.path`).
+                details
             }
 
             // Shown open or not: a failed command needs reading.
@@ -765,20 +770,12 @@ private struct RepoRow: View {
                         .accessibilityHidden(true)
                     }
                 }
-                // Shown at once rather than with `revealsGently`: the field and the prominent button are
-                // drawn with the system's materials, which went black while their layer faded in and only
-                // took their real colors once it was fully opaque. (Inside revealed content they now wait
-                // until it's opaque, `hiddenWhileFadingIn`, but here they'd only pop in late.)
-                // When the row grows open (`ExpandedRepo`), it unrolls with it, opaque all the way.
-                .unrollsWithRow()
             }
         }
         // The same margin as a server row's. The color stripe is in the title (see `RepoColorStripe`).
         .padding(.leading, 8)
         .padding(.trailing, 6)
         .padding(.vertical, 7)
-        // What opening shows unrolls under the row's edge as it grows, rather than over the rows below.
-        .clipped()
         // On the row rather than the field, so it's heard while the row is folded too.
         .onChange(of: repo.isWritingCommitMessage) { _, writing in
             if !writing { claudeFinished() }
