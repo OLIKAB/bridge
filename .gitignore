@@ -7,3 +7,5 @@ dist/
 .env
 telemetry/.wrangler/
 telemetry/node_modules/
+.vercel
+.env*
