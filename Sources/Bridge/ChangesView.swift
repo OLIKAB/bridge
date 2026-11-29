@@ -278,57 +278,53 @@ struct KindBadge: View {
     }
 }
 
+/// The main window's commit box: the panel's quick commit with room for a description. The same draft
+/// (`CommitDraft`), so a message started in either is there in the other.
 private struct CommitBox: View {
     @ObservedObject var repo: Repository
-    @EnvironmentObject private var state: ViewState
-    @State private var isSuggesting = false
+    @ObservedObject var draft: CommitDraft
     @FocusState private var descriptionFocused: Bool
-    @FocusState private var summaryFocused: Bool
-    @ObservedObject private var keys = ModifierKeys.shared
 
-    private var summary: String { state.summary.trimmingCharacters(in: .whitespacesAndNewlines) }
+    init(repo: Repository) {
+        self.repo = repo
+        draft = repo.draft
+    }
 
-    /// Commit & Push unless ⌥ is held or there's nowhere to push, like the quick commit in the menu bar panel.
-    private var pushes: Bool { repo.remote != nil && !keys.option }
-
-    private var title: String {
+    /// " 3 files to main", after Commit or Commit & Push (`CommitLabel`, which alone follows ⌥).
+    private var detail: String {
         let status = repo.status
         let staged = status?.stagedCount ?? 0
         let branch = status?.branch ?? "HEAD"
-        let verb = pushes ? "Commit & Push" : "Commit"
         if staged == 0 {
             let all = status?.files.count ?? 0
-            return all == 1 ? "\(verb) 1 file to \(branch)" : "\(verb) all \(all) files to \(branch)"
+            return all == 1 ? " 1 file to \(branch)" : " all \(all) files to \(branch)"
         }
-        return staged == 1 ? "\(verb) 1 file to \(branch)" : "\(verb) \(staged) files to \(branch)"
+        return staged == 1 ? " 1 file to \(branch)" : " \(staged) files to \(branch)"
     }
 
-    private var disabledReason: String? {
-        guard let status = repo.status else { return "" }
-        if status.files.isEmpty && repo.operation == nil { return "No changes to commit" }
-        if status.conflictCount > 0 { return "Resolve conflicts first" }
-        if summary.isEmpty { return "Write a summary" }
-        return nil
+    private var canCommit: Bool {
+        guard let status = repo.status else { return false }
+        if status.files.isEmpty && repo.operation == nil { return false }
+        return status.conflictCount == 0 && draft.hasSummary
     }
 
     var body: some View {
         VStack(spacing: 8) {
-            TextField(isSuggesting ? "" : "Summary", text: $state.summary)
+            TextField(draft.isWriting ? "" : "Summary", text: $draft.summary)
                 // Return goes on to the description, the next thing to write; ⌘↩ commits from either.
                 .onSubmit { descriptionFocused = true }
-                .focused($summaryFocused)
-                .claudeWrites(isEmpty: state.summary.isEmpty, isWriting: isSuggesting,
-                              enabled: repo.status?.files.isEmpty == false, action: suggest)
+                .claudeWrites(isEmpty: draft.summary.isEmpty, isWriting: draft.isWriting,
+                              enabled: repo.status?.files.isEmpty == false, action: draft.write)
                 .panelField()
             if repo.needsAgentLogin {
                 AgentLoginNotice(message: "\(Agent.current.shortName) needs you to log in again.",
                                  dismiss: { repo.needsAgentLogin = false },
-                                 done: { repo.needsAgentLogin = false; suggest() })
+                                 done: { repo.needsAgentLogin = false; draft.write() })
             }
             // A native multi-line field, the same look as the summary above it, growing with the text up
             // to a limit; it replaced a TextEditor with a drawn border and a placeholder laid over it.
             // In a multi-line TextField ⌥↩ makes a new line (Return ends editing).
-            TextField("Description", text: $state.description, axis: .vertical)
+            TextField("Description", text: $draft.description, axis: .vertical)
                 .lineLimit(3...8)
                 .focused($descriptionFocused)
                 .panelField()
@@ -337,46 +333,20 @@ private struct CommitBox: View {
                 if repo.activity == .committing || repo.activity == .pushing {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                 } else {
-                    Text(title).frame(maxWidth: .infinity)
+                    CommitLabel(canPush: repo.remote != nil, detail: detail).frame(maxWidth: .infinity)
                 }
             }
             // The regular size, like the fields above it, so its corners match theirs.
             .prominentButton()
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(disabledReason != nil || repo.activity != nil)
+            .disabled(!canCommit || repo.activity != nil)
         }
         .padding(12)
     }
 
-    private func suggest() {
-        isSuggesting = true
-        Task {
-            if let message = await repo.suggestCommitMessage() {
-                // The shimmer's light finishes its pass, and the message comes in on the beat after it.
-                if state.summary.isEmpty { try? await Task.sleep(for: .seconds(ShimmerText.untilPassEnds())) }
-                isSuggesting = false
-                // Someone who started typing meanwhile keeps their own message.
-                guard state.summary.isEmpty else { return }
-                // Written in a few words at a time, the summary and then the description.
-                state.description = ""
-                await PanelMotion.typeOut(message.summary, current: { state.summary }, set: { state.summary = $0 })
-                await PanelMotion.typeOut(message.description, current: { state.description }, set: { state.description = $0 })
-            }
-            isSuggesting = false
-        }
-    }
-
     private func commit() {
-        guard disabledReason == nil else { return }
-        let summary = self.summary
-        let description = state.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let andPush = pushes
-        Task {
-            guard await repo.commit(summary: summary, description: description) else { return }
-            state.summary = ""
-            state.description = ""
-            if andPush { await repo.push() }
-        }
+        guard canCommit else { return }
+        draft.commit(andPush: CommitLabel.pushes(canPush: repo.remote != nil), showsDescription: true)
     }
 }
 

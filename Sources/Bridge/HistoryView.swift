@@ -178,10 +178,11 @@ struct HistoryView: View {
             let message = await repo.message(of: commit)
             guard await repo.undoCommit(commit) else { return }
             // Its message goes back where it was written, unless something else has been typed there since.
-            if state.summary.isEmpty && state.description.isEmpty {
+            let draft = repo.draft
+            if draft.summary.isEmpty && draft.description.isEmpty {
                 let lines = message.components(separatedBy: "\n")
-                state.summary = lines.first ?? commit.subject
-                state.description = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                draft.summary = lines.first ?? commit.subject
+                draft.description = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             }
             state.commit = nil
             state.tab = .changes

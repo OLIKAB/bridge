@@ -4,34 +4,9 @@ import Shared
 
 @MainActor
 final class Repository: ObservableObject, Identifiable {
-    /// The panel's commit message while it's being written, and Claude's suggestion it came from.
-    /// Kept here rather than in the row, which is rebuilt when it folds away, moves in the list or the
-    /// panel closes, so a written or generated message was lost. Not published: the row has its own
-    /// copy while open, and publishing would redraw the whole list on every key.
-    var commitDraft = ""
-    var commitSuggestion: (summary: String, description: String)?
-    /// While Claude writes the panel's commit message. Here rather than in the row for the same reason
-    /// as the draft: opening another row rebuilt this one, which forgot Claude was writing and dropped
-    /// the message when it came. Published, as it changes only when Claude starts and finishes.
-    @Published private(set) var isWritingCommitMessage = false
-
-    /// Has Claude write the commit message into `commitDraft`, unless something is typed there
-    /// meanwhile. Done here, not in the row's task, so it lands even if the row is folded or rebuilt;
-    /// the row types it out into its field when `isWritingCommitMessage` turns off.
-    func writeCommitMessage() {
-        guard !isWritingCommitMessage else { return }
-        isWritingCommitMessage = true
-        Task {
-            if let suggestion = await suggestCommitMessage(), commitDraft.isEmpty {
-                commitSuggestion = suggestion
-                // The shimmer's light finishes its pass first, and the message is written in on the
-                // beat after it, so the rhythm carries on into the text instead of being cut off.
-                try? await Task.sleep(for: .seconds(ShimmerText.untilPassEnds()))
-                if commitDraft.isEmpty { commitDraft = suggestion.summary }
-            }
-            isWritingCommitMessage = false
-        }
-    }
+    /// The commit message being written, shared by the panel and the main window. Kept here rather than
+    /// in a view, which is rebuilt when a row folds away, moves in the list or the panel closes.
+    lazy var draft = CommitDraft(repo: self)
 
     enum Activity: String {
         case fetching = "Fetching…"

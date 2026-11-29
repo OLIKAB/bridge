@@ -431,21 +431,21 @@ private struct SyncButton: View {
         var action: () -> Void
     }
 
+    /// The first of the steps the panel's row shows as buttons (`SyncStep`), or Fetch when there are none.
     private var step: Step {
-        let status = repo.status
         if let activity = repo.activity {
             // The icon it had stays underneath the spinner, so it turns back from the same one.
             return Step(icon: "arrow.triangle.2.circlepath", caption: activity.rawValue, title: repo.remote ?? "remote", isBusy: true) {}
-        } else if repo.remote == nil {
-            return Step(icon: "icloud.and.arrow.up", title: "Publish repository") { showPublish = true }
-        } else if repo.canPublish {
-            return Step(icon: "icloud.and.arrow.up", title: "Publish branch") { Task { await repo.push() } }
-        } else if let status, status.behind > 0 {
-            return Step(icon: "arrow.down", caption: lastFetched, title: titled("Pull"), detail: arrows(status)) { Task { await repo.pull() } }
-        } else if let status, status.ahead > 0 {
-            return Step(icon: "arrow.up", caption: lastFetched, title: titled("Push"), detail: arrows(status)) { Task { await repo.push() } }
-        } else {
+        }
+        guard let next = repo.syncSteps.first, let status = repo.status else {
             return Step(icon: "arrow.triangle.2.circlepath", caption: lastFetched, title: titled("Fetch")) { Task { await repo.fetch() } }
+        }
+        let run = { next.perform(on: repo) }
+        switch next {
+        case .publishRepository: return Step(icon: "icloud.and.arrow.up", title: "Publish repository") { showPublish = true }
+        case .publishBranch: return Step(icon: "icloud.and.arrow.up", title: "Publish branch", action: run)
+        case .pull: return Step(icon: "arrow.down", caption: lastFetched, title: titled("Pull"), detail: arrows(status), action: run)
+        case .push: return Step(icon: "arrow.up", caption: lastFetched, title: titled("Push"), detail: arrows(status), action: run)
         }
     }
 
@@ -935,7 +935,8 @@ enum RepoTab: String, Hashable {
     case changes, history
 }
 
-/// Selections and the commit message draft, kept per repository while switching between them.
+/// Selections, kept per repository while switching between them. The commit message is the
+/// repository's `CommitDraft`, shared with the panel.
 @MainActor
 final class ViewState: ObservableObject {
     /// Here rather than in the view, so History can send the user to Changes (after Undo commit).
@@ -958,8 +959,6 @@ final class ViewState: ObservableObject {
     @Published var files: Set<String> = []
     @Published var commit: Commit?
     @Published var commitFile: String?
-    @Published var summary = ""
-    @Published var description = ""
 
     private static var byRepo: [String: ViewState] = [:]
 

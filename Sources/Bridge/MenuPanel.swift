@@ -608,10 +608,8 @@ private struct RepoRow: View {
     @State private var hovering = false
     /// The pointer is at the row's leading edge, where the star slides in (see `LeadingStar`).
     @State private var atLeadingEdge = false
-    /// Copies of `repo.commitDraft` and `repo.commitSuggestion`, kept in step with them.
-    @State private var message = ""
-    @State private var suggestion: (summary: String, description: String)?
-    private var isSuggesting: Bool { repo.isWritingCommitMessage }
+    /// The commit message, shared with the main window's commit box. Only this row and that box observe it.
+    @ObservedObject var draft: CommitDraft
     @State private var showNotes = false
     @State private var showSkillPicker = false
     @State private var showBackgroundClaude = false
@@ -624,6 +622,7 @@ private struct RepoRow: View {
         self.store = store
         self.options = options
         rowState = ExpandedRepo.shared.row(repo.path)
+        draft = repo.draft
         self.sessions = sessions
         self.isStartingSession = isStartingSession
     }
@@ -729,41 +728,29 @@ private struct RepoRow: View {
             if repo.needsAgentLogin && AgentStatus.shared.shownProblem != .loggedOut {
                 AgentLoginNotice(message: "\(AgentStatus.shared.info.name) needs you to log in again.",
                                  dismiss: { repo.needsAgentLogin = false },
-                                 done: { repo.needsAgentLogin = false; repo.writeCommitMessage() })
+                                 done: { repo.needsAgentLogin = false; draft.write() })
             }
 
             // Quick commit, in the open row when something has changed. Return commits and pushes, ⌥ only commits.
             if isExpanded && showsCommit {
                 HStack(spacing: 6) {
-                    TextField(commitPlaceholder, text: $message)
+                    TextField(commitPlaceholder, text: $draft.summary)
                         .focused($commitFocused)
-                        .onSubmit { commit(andPush: pushes) }
+                        .onSubmit(commit)
                         // Esc folds the row away again, as it closes other things being typed into.
                         .onExitCommand { expansion.toggle(repo.path) }
-                        .claudeWrites(isEmpty: message.isEmpty, isWriting: isSuggesting, action: suggest)
+                        .claudeWrites(isEmpty: draft.summary.isEmpty, isWriting: draft.isWriting, action: draft.write)
                         .panelField()
-                        // What was written before the row folded away, or was rebuilt, comes back.
-                        .onAppear {
-                            if message.isEmpty {
-                                message = repo.commitDraft
-                                suggestion = repo.commitSuggestion
-                            }
-                        }
-                        .onChange(of: message) { _, new in repo.commitDraft = new }
-                    Button { commit(andPush: pushes) } label: { commitLabel }
+                    Button(action: commit) { CommitLabel(canPush: repo.remote != nil) }
                         .fieldRowButton(prominent: true)
-                        .disabled(!hasMessage)
+                        .disabled(!draft.hasSummary)
                 }
                 .disabled(repo.activity != nil)
                 .background {
-                    // ⌘Z in the emptied field brings back the message Claude wrote. The field's own undo
-                    // doesn't know about text set from code, so clearing Claude's message lost it for good.
-                    // Only there while that's what ⌘Z would do, so the field's own undo works otherwise.
-                    if commitFocused, message.isEmpty, !isSuggesting, let summary = repo.commitSuggestion?.summary {
-                        Button("Restore \(options.agent.name)'s message") {
-                            suggestion = repo.commitSuggestion
-                            Task { await PanelMotion.typeOut(summary, current: { message }, set: { message = $0 }) }
-                        }
+                    // ⌘Z in the emptied field brings back the message Claude wrote. Only there while
+                    // that's what ⌘Z would do, so the field's own undo works otherwise.
+                    if commitFocused, draft.canRestore {
+                        Button("Restore \(options.agent.name)'s message", action: draft.restore)
                         .keyboardShortcut("z", modifiers: .command)
                         .frame(width: 0, height: 0)
                         .opacity(0)
@@ -776,10 +763,6 @@ private struct RepoRow: View {
         .padding(.leading, 8)
         .padding(.trailing, 6)
         .padding(.vertical, 7)
-        // On the row rather than the field, so it's heard while the row is folded too.
-        .onChange(of: repo.isWritingCommitMessage) { _, writing in
-            if !writing { claudeFinished() }
-        }
         // Inset and rounded like a sidebar's highlight; an open row keeps it. The row picked with the
         // arrow keys is tinted with the accent color, like a list's selection.
         .panelHighlight(isActive || isSelected, isSelected ? AnyShapeStyle(Color.accentColor.opacity(0.18)) : AnyShapeStyle(.quinary))
@@ -931,7 +914,7 @@ private struct RepoRow: View {
     /// Short, as "Write with Claude" shares the empty field with it. Empty while Claude writes, which the
     /// field then says itself. The status line isn't shown beside the field.
     private var commitPlaceholder: String {
-        if isSuggesting { return "" }
+        if draft.isWriting { return "" }
         let files = repo.status?.files.count ?? 0
         var text = files == 1 ? "1 change" : "\(files) changes"
         if let stats = repo.lineStats, stats.added + stats.removed > 0 {
@@ -981,18 +964,16 @@ private struct RepoRow: View {
                 Button("Remove from Bridge") { store.remove(repo) }
             } else if repo.activity != nil {
                 ProgressView().controlSize(.small).frame(width: 24, height: 22)
-            } else if let status = repo.status {
-                if status.behind > 0 {
-                    Button("Pull") { Task { await repo.pull() } }
-                }
-                // Where Push goes once it's published, so a local-only repository's next step is in the same spot.
-                if repo.remote == nil {
-                    Button("Publish") { showPublish = true }
-                        .prominentButton()
-                }
-                if status.ahead > 0 || repo.canPublish {
-                    Button(repo.canPublish ? "Publish" : "Push") { Task { await repo.push() } }
-                        .prominentButton()
+            } else {
+                // Publishing a local-only repository sits where Push goes once it's published, so its
+                // next step is in the same spot.
+                ForEach(repo.syncSteps, id: \.self) { step in
+                    switch step {
+                    case .pull: Button("Pull") { step.perform(on: repo) }
+                    case .publishRepository: Button("Publish") { showPublish = true }.prominentButton()
+                    case .publishBranch, .push:
+                        Button(step == .push ? "Push" : "Publish") { step.perform(on: repo) }.prominentButton()
+                    }
                 }
             }
             if !repo.isMissing {
@@ -1031,18 +1012,8 @@ private struct RepoRow: View {
         .fixedSize()
     }
 
-    private var hasMessage: Bool { !message.trimmingCharacters(in: .whitespaces).isEmpty }
-
-    /// Commit & Push unless ⌥ is held or there's nowhere to push. Read when committing; the button's
-    /// label follows ⌥ by itself (`CommitLabel`), so the row isn't redrawn on every modifier key.
-    private var pushes: Bool { repo.remote != nil && !ModifierKeys.shared.option }
-
-    private var commitLabel: some View {
-        CommitLabel(canPush: repo.remote != nil)
-    }
-
-    private func suggest() {
-        repo.writeCommitMessage()
+    private func commit() {
+        draft.commit(andPush: CommitLabel.pushes(canPush: repo.remote != nil), showsDescription: false)
     }
 
     /// Opens the agent in a terminal in the repository, with the prompt typed at the top. ⌥-click (or
@@ -1070,57 +1041,9 @@ private struct RepoRow: View {
         }
     }
 
-    /// Claude is done (see `Repository.writeCommitMessage`): its message, now the draft, is written into
-    /// the field a few words at a time, so it reads as arriving rather than swapped in. Someone who
-    /// started typing meanwhile keeps their own message.
-    private func claudeFinished() {
-        guard message.isEmpty, let suggestion = repo.commitSuggestion,
-              repo.commitDraft == suggestion.summary else { return }
-        self.suggestion = suggestion
-        Task {
-            await PanelMotion.typeOut(suggestion.summary, current: { message }, set: { message = $0 })
-            if message.isEmpty || suggestion.summary.hasPrefix(message) { repo.commitDraft = suggestion.summary }
-        }
-    }
-
-    private func commit(andPush: Bool) {
-        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        // Claude's description goes along only while its summary is left as it was.
-        let description = suggestion?.summary == text ? suggestion?.description ?? "" : ""
-        Task {
-            guard await repo.commit(summary: text, description: description) else { return }
-            message = ""
-            suggestion = nil
-            repo.commitDraft = ""
-            repo.commitSuggestion = nil
-            if andPush { await repo.push() }
-        }
-    }
 }
 
 /// A repository's app in its resting row: a green dot and the port while it runs, a red mark if it crashed.
-/// "Commit & Push", crossfading to "Commit" while ⌥ is held. Both are laid out, so the button keeps
-/// the wider one's width and nothing beside it moves; only the words fade. Only this observes ⌥.
-private struct CommitLabel: View {
-    let canPush: Bool
-    @ObservedObject private var keys = ModifierKeys.shared
-
-    var body: some View {
-        let pushes = canPush && !keys.option
-        if !canPush {
-            Text("Commit")
-        } else {
-            ZStack {
-                Text("Commit & Push").opacity(pushes ? 1 : 0)
-                Text("Commit").opacity(pushes ? 0 : 1)
-            }
-            .animation(.easeInOut(duration: 0.18), value: pushes)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(pushes ? "Commit & Push" : "Commit")
-        }
-    }
-}
 
 private struct ServerBadge: View {
     @ObservedObject var server: DevServer
