@@ -84,8 +84,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsagePing.shared.start()
         RepoImport.shared.start(store)
         PanelState.shared.installDebugHook()
-        // Nothing to show in the menu bar yet, so start where repositories can be added.
-        if store.repos.isEmpty { MainWindow.shared.show(store) }
+        if store.repos.isEmpty { showFirstLook() }
+    }
+
+    /// Nothing in Bridge yet: open the panel (on the setup page the first time, `MenuPanel`), so a new
+    /// user sees where Bridge lives, rather than a window that never pointed at the menu bar. When its
+    /// item can't be seen (behind the notch, turned off), the panel would open nowhere: the window then.
+    /// A moment after launch, once the menu bar item is in place. The panel doesn't always open from
+    /// code (macOS may not let an app that wasn't clicked take the keyboard, and the panel closes
+    /// without it), so when it isn't open a second later, the window shows after all.
+    private func showFirstLook() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [store] in
+            guard MenuBarPanel.isItemVisible else {
+                MainWindow.shared.show(store)
+                return
+            }
+            PanelState.shared.tab = .repos
+            if PanelState.shared.window?.isVisible != true { MenuBarPanel.toggle() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                if PanelState.shared.window?.isVisible != true { MainWindow.shared.show(store) }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

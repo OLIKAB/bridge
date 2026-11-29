@@ -127,6 +127,23 @@ extension HotKey {
     static let servers = HotKey(keyCode: kVK_ANSI_P, modifiers: cmdKey | optionKey, displayName: "⌥⌘P", signature: "BRDG", id: 2) {
         MainActor.assumeIsolated { PanelState.shared.shortcut(.servers) }
     }
+
+    /// The shortcuts another app holds ("⌥⌘G and ⌥⌘P"), while they're switched on; nil when both work.
+    @MainActor static var taken: String? {
+        let taken = [repos, servers].filter { !$0.isRegistered }.map(\.displayName)
+        return taken.isEmpty ? nil : taken.joined(separator: " and ")
+    }
+}
+
+/// Where Bridge is, said to someone new: the first thing they see is a page or window opened for them,
+/// and a menu bar app's place isn't obvious, least of all behind a full menu bar.
+@MainActor
+enum MenuBarHint {
+    static var text: String {
+        HotKey.repos.isRegistered
+            ? "Bridge lives in the menu bar: click the knot at the top of the screen, or press \(HotKey.repos.displayName) from anywhere."
+            : "Bridge lives in the menu bar: click the knot at the top of the screen."
+    }
 }
 
 /// The menu bar panel: repositories or servers, each with its own header.

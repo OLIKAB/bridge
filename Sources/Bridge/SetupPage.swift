@@ -105,57 +105,82 @@ struct SettingsPage: View {
         MenuPanelList(maxHeight: 560) {
             VStack(alignment: .leading, spacing: 14) {
                 if isFirstRun {
-                    Text("Bridge works with the tools you already use. Pick them here, or change them later in Settings.")
+                    Text("Bridge works with the tools you already use. Check what's missing and pick your agent, then find your repositories.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    // First: what's missing decides whether anything else works, and a new user reads
+                    // from the top. Below a page of switches it went unseen.
+                    section("Before you start", trailing: AnyView(SetupCheckAgainButton())) {
+                        SetupCheckRows()
+                    }
                 }
                 section("Coding agent") {
                     row("Agent") { AgentPicker() }
-                    if agent.models != nil {
+                    // The rest only later: a first look is for what has to be decided now, and a page of
+                    // switches with good defaults only made it longer.
+                    if !isFirstRun, agent.models != nil {
                         row("Model") { ModelPicker() }
                     }
                     if agent.info.isInstalled {
                         row("Opens in") { TerminalPicker() }
                     }
-                    if agent.info.can(.skills) {
+                    if !isFirstRun, agent.info.can(.skills) {
                         toggle("Show pinned skills on repositories", $store.showSkills)
                     }
                 }
-                section("Repositories and servers") {
-                    toggle("Fetch every 10 minutes", $store.autoFetch)
-                    if let ports = PortModel.shared {
-                        ServerToggles(ports: ports)
+                if !isFirstRun {
+                    section("Repositories and servers") {
+                        toggle("Fetch every 10 minutes", $store.autoFetch)
+                        if let ports = PortModel.shared {
+                            ServerToggles(ports: ports)
+                        }
                     }
                 }
                 section("Bridge") {
                     toggle("Launch at login", $store.launchAtLogin)
-                    toggle("Shortcuts \(HotKey.repos.displayName) and \(HotKey.servers.displayName)", $store.hotKeyOn)
-                    row("Check for updates") {
-                        HStack(spacing: 8) {
-                            Button("Check now") {
-                                // The answer comes in the status line, where a notice left standing would hide it.
-                                PanelNotice.shared.message = nil
-                                update.check(byHand: true)
+                    if !isFirstRun {
+                        toggle("Shortcuts \(HotKey.repos.displayName) and \(HotKey.servers.displayName)", $store.hotKeyOn)
+                        if store.hotKeyOn, let taken = HotKey.taken {
+                            Text("\(taken) is taken by another app, so it doesn't open Bridge.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        row("Check for updates") {
+                            HStack(spacing: 8) {
+                                Button("Check now") {
+                                    // The answer comes in the status line, where a notice left standing would hide it.
+                                    PanelNotice.shared.message = nil
+                                    update.check(byHand: true)
+                                }
+                                .controlSize(.small)
+                                switchControl($update.isEnabled)
                             }
-                            .controlSize(.small)
-                            switchControl($update.isEnabled)
                         }
                     }
+                    // Shown on the first look too: it's on unless turned off, so it's said before it's sent.
                     if UsagePing.endpoint != nil {
                         toggle("Send an anonymous daily count", $usagePing.isEnabled)
                     }
                 }
-                if isFirstRun || hasMissing {
-                    section(isFirstRun ? "Before you start" : "Needs attention", trailing: AnyView(SetupCheckAgainButton())) {
+                if !isFirstRun, hasMissing {
+                    section("Needs attention", trailing: AnyView(SetupCheckAgainButton())) {
                         SetupCheckRows()
                     }
+                }
+                if isFirstRun {
+                    // Where Bridge is from now on: someone new has only seen this page, opened for them.
+                    Text(MenuBarHint.text)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     LicenseMenuItem().controlSize(.small)
                     Spacer()
                     if isFirstRun {
-                        Button("Done", action: done)
+                        // On to the step everyone takes next, rather than back to an empty list.
+                        Button("Find repositories", action: done)
                             .prominentButton()
                             .keyboardShortcut(.defaultAction)
                     }
@@ -173,7 +198,7 @@ struct SettingsPage: View {
     /// Something the checklist would show a fix for; still checking counts as nothing missing, so the
     /// section doesn't flash in while the checks run.
     private var hasMissing: Bool {
-        [check.git, check.identity, check.gitHub, check.claude].contains { if case .missing = $0 { true } else { false } }
+        [check.git, check.identity, check.gitHub, check.claude].contains(where: \.isMissing)
     }
 
     /// A heading in the sidebar's style (sentence case, grey), the rows under it.

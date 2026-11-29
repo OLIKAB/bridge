@@ -96,7 +96,11 @@ public final class HotKey {
             Self.handlerInstalled = true
         }
         let hotKeyID = EventHotKeyID(signature: signature, id: id)
-        RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        // Fails when another app holds the same keys; `isRegistered` then says so, rather than the
+        // shortcut being shown as on while it does nothing.
+        var ref: EventHotKeyRef?
+        guard RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr else { return }
+        hotKeyRef = ref
         Self.registered[id] = self
     }
 
@@ -108,6 +112,17 @@ public final class HotKey {
 }
 
 public enum MenuBarPanel {
+    /// Whether the app's menu bar item can be seen. It can't when the menu bar is too full and it's
+    /// behind the notch, or the user has turned it off in System Settings; a first launch then shows a
+    /// window instead of opening the panel, which would open nowhere.
+    public static var isItemVisible: Bool {
+        NSApp.windows.contains { window in
+            window.className.contains("NSStatusBarWindow") && findButton(in: window.contentView) != nil
+                && window.occlusionState.contains(.visible)
+                && NSScreen.screens.contains { $0.frame.contains(window.frame) }
+        }
+    }
+
     /// MenuBarExtra has no API to open it, so click its status bar button.
     public static func toggle() {
         for window in NSApp.windows where window.className.contains("NSStatusBarWindow") {

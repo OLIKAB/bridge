@@ -165,7 +165,9 @@ struct MainView: View {
                             .id("\(repo.path)|\(widths.notes != nil)")
                     }
                 } else {
-                    Placeholder(title: "No repositories yet", systemImage: "folder.badge.plus") {
+                    // Says where Bridge lives: this window is what someone sees first when the menu bar
+                    // item is hidden (behind the notch), and it never pointed at the menu bar.
+                    Placeholder(title: "No repositories yet", detail: MenuBarHint.text, systemImage: "folder.badge.plus") {
                         HStack {
                             Button("Find repositories…") { showImport = true }
                                 .prominentButton()
@@ -224,6 +226,8 @@ private struct TopBar: View {
     @ObservedObject var repo: Repository
     @Binding var showsSidebar: Bool
     @State private var showBranches = false
+    /// The background session form, from the agent button.
+    @State private var popover: RepoPopover?
     @AppStorage("showNotes") private var showNotes = false
     @AppStorage(DevWorkspace.agentBrowserKey) private var agentWithBrowser = false
     @ObservedObject private var agent = AgentStatus.shared
@@ -265,11 +269,11 @@ private struct TopBar: View {
                     EditorMenu.show(for: repo.path)
                 }
                 if agent.info.isInstalled {
-                    let chrome = agentWithBrowser && agent.info.can(.browser)
-                    IconButton(image: Agent.current.logo, help: "Open \(agent.info.name)\(chrome ? " with Chrome" : "") in \(agent.agentPlaceName)",
-                               hoverTint: Agent.current.tint, badge: chrome ? Logo.chrome : nil) {
-                        DevWorkspace.openAgentInTerminal(repo.path)
-                    }
+                    // The panel rows' button, ⌥-click for a background session included.
+                    AgentButton(repo: repo, options: RepoRowOptions(
+                        showSkills: false, hasPrompt: false, withChrome: agentWithBrowser && agent.info.can(.browser),
+                        agent: agent.info, terminalName: agent.agentPlaceName
+                    ), popover: $popover)
                 }
                 if let page = repo.webPage {
                     // The host's own mark (GitHub, GitLab) where that's where it goes; other hosts are just "the web".
@@ -296,6 +300,7 @@ private struct TopBar: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
             .glassCapsule()
+            .repoPopovers($popover, repo: repo)
             .padding(.horizontal, 10)
             // The icons keep their room; the wide buttons on the left give way first.
             .fixedSize()
@@ -509,12 +514,11 @@ private struct RepoSidebar: View {
     @State private var notice: String?
     @State private var showNewProject = false
     @State private var showClone = false
-    /// The repository whose Publish form is open, from its right-click menu.
-    @State private var publishing: String?
-    /// The repository whose New group form is open, from its right-click menu.
-    @State private var newGroupFor: String?
     @FocusState private var filterFocused: Bool
     @ObservedObject private var groups = RepoGroups.shared
+    @ObservedObject private var agent = AgentStatus.shared
+    /// For each row's sessions, handed down as values as in the panel's list.
+    @ObservedObject private var claude = BackgroundClaude.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -568,18 +572,18 @@ private struct RepoSidebar: View {
 
             List(selection: Binding(get: { store.selected?.path }, set: { if let path = $0 { store.selectedPath = path } })) {
                 let shown = shownRepos
-                // The panel's groups as sidebar sections, always open: the window has room for every repository.
+                // The panel's groups as sidebar sections, folded as they are in the panel's Repos tab
+                // (the sidebar's own disclosure, shown under the pointer), with the same menu.
                 ForEach(groups.sections(shown) { groups.group(ofRepo: $0.path) }, id: \.id) { section in
                     if section.isOnly {
                         rows(section)
                     } else {
-                        Section {
+                        Section(isExpanded: Binding(get: { !groups.isCollapsed(section.name, in: .repos) }, set: { open in
+                            if open == groups.isCollapsed(section.name, in: .repos) { groups.toggleCollapsed(section.name, in: .repos) }
+                        })) {
                             rows(section)
                         } header: {
-                            Text(verbatim: section.title)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                                .groupDropTarget(section.name, kind: .repo)
+                            SidebarGroupHeader(section: section)
                         }
                     }
                 }
@@ -599,96 +603,98 @@ private struct RepoSidebar: View {
     }
 
     private func rows(_ section: GroupSection<Repository>) -> some View {
-        ForEach(section.items) { repo in
-            SidebarRow(repo: repo)
+        let options = RepoRowOptions(store: store, agent: agent, withPrompt: false)
+        return ForEach(section.items) { repo in
+            SidebarRow(repo: repo, store: store, options: options, sessions: claude.sessions(in: repo.path),
+                       isStartingSession: claude.isStarting(in: repo.path), isSelected: store.selected?.path == repo.path)
                 .groupRow(GroupDragItem(kind: .repo, key: repo.path), title: repo.displayName, in: section)
                 .tag(repo.path)
-                .panelPopover(isPresented: Binding(get: { publishing == repo.path }, set: { if !$0 { publishing = nil } }), arrowEdge: .trailing) {
-                    PublishRepositoryForm(repo: repo) { publishing = nil }
-                }
-                // Its own view to anchor to: two popovers on one view don't both open reliably.
-                .background {
-                    Color.clear.panelPopover(isPresented: Binding(get: { newGroupFor == repo.path }, set: { if !$0 { newGroupFor = nil } }), arrowEdge: .trailing) {
-                        GroupNameForm(title: "New group with \(repo.displayName)", action: "Create") { name in
-                            groups.setGroup(name, ofRepo: repo.path)
-                            newGroupFor = nil
-                        }
-                    }
-                }
-                .contextMenu {
-                    Button(repo.isFavorite ? "Remove from favorites" : "Add to favorites") { repo.isFavorite.toggle() }
-                    RepoColorMenu(repo: repo)
-                    GroupMenu(current: groups.group(ofRepo: repo.path), set: { groups.setGroup($0, ofRepo: repo.path) }) { newGroupFor = repo.path }
-                    Divider()
-                    Menu("Open in") {
-                        ForEach(Editor.installed) { editor in
-                            AppMenuButton(editor.name, icon: editor.menuIcon) { editor.open(repo.path) }
-                        }
-                    }
-                    // Read when the menu opens, so the sidebar doesn't need to observe it.
-                    let agent = AgentStatus.shared
-                    if agent.info.isInstalled {
-                        Button("Open \(agent.info.name) in \(agent.agentPlaceName)") { DevWorkspace.openAgentInTerminal(repo.path) }
-                    }
-                    Divider()
-                    GitHubMenuItems(repo: repo) { publishing = repo.path }
-                    Divider()
-                    Button("Remove from Bridge") { store.remove(repo) }
-                    Button("Move to Trash…") { Task { notice = await store.moveToTrash(repo) } }
-                }
         }
-    }
-
-    private func abbreviated(_ path: String) -> String {
-        path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
     }
 }
 
-/// A green dot while the repository's web app runs in the background.
-private struct RunningIndicator: View {
-    @ObservedObject var server: DevServer
+/// A group's heading in the sidebar: the panel's group header (`RepoGroupHeader`) in the sidebar's own
+/// style. Folded, it sums up what's inside; its right-click menu starts or stops the group's apps and
+/// renames, moves or ungroups it.
+private struct SidebarGroupHeader: View {
+    let section: GroupSection<Repository>
+    @ObservedObject private var groups = RepoGroups.shared
+    @State private var renaming = false
 
     var body: some View {
-        if server.isActive {
-            Circle().fill(.green).frame(width: 6, height: 6)
+        HStack {
+            Text(verbatim: section.title)
+            Spacer(minLength: 6)
+            if groups.isCollapsed(section.name, in: .repos) {
+                RepoGroupSummary(repos: section.items)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .groupDropTarget(section.name, kind: .repo)
+        .contextMenu {
+            RepoGroupAppActions(repos: section.items)
+            if let name = section.name {
+                Divider()
+                GroupActions(group: name) { renaming = true }
+            }
+        }
+        .panelPopover(isPresented: $renaming, arrowEdge: .trailing) {
+            if let name = section.name {
+                GroupNameForm(title: "Rename group", initial: name, action: "Rename") { new in
+                    groups.rename(name, to: new)
+                    renaming = false
+                }
+            }
         }
     }
 }
 
+/// A repository in the sidebar: the panel's row line (`RepoRowLine`), with its buttons under the
+/// pointer and its right-click menu, so a repository looks and acts the same in both. It doesn't open
+/// like the panel's row: selecting it shows the rest beside it.
 private struct SidebarRow: View {
-    @ObservedObject var repo: Repository
+    let repo: Repository
+    let store: RepoStore
+    let options: RepoRowOptions
+    let sessions: [ClaudeSession]
+    let isStartingSession: Bool
+    let isSelected: Bool
+    @State private var hovering = false
+    @State private var atLeadingEdge = false
+    @State private var popover: RepoPopover?
+    @State private var copied = 0
+    @AppStorage("showNotes") private var showNotes = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            // A color only where one is set, like a Finder tag; a grey dot on every other row was noise.
-            // The space stays, so names line up.
-            Circle()
-                .fill(repo.color?.color ?? .clear)
-                .frame(width: 8, height: 8)
-            if let framework = repo.framework {
-                FrameworkLogo(framework: framework, size: 14)
-            }
-            Text(verbatim: repo.displayName).lineLimit(1).truncationMode(.middle)
-            if let folder = repo.folderNameIfDifferent {
-                Text(verbatim: folder).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-            }
-            if repo.isFavorite {
-                Image(systemName: "star.fill").font(.caption2).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            RunningIndicator(server: repo.server)
-            if let status = repo.status {
-                // The same marks as the menu bar panel's rows, so a bare number isn't left to guess at.
-                // Counts roll as they change and count down after a commit or push (`RollingCount`).
-                HStack(spacing: 6) {
-                    RollingCount(value: status.files.count) { Text("\(Image(systemName: "pencil")) \($0)") }
-                    RollingCount(value: status.behind) { Text(verbatim: "↓\($0)") }
-                    RollingCount(value: status.ahead) { Text(verbatim: "↑\($0)") }
+        RepoRowLine(repo: repo, store: store, options: options, sessions: sessions, isStartingSession: isStartingSession,
+                    isActive: hovering || popover != nil, isSelected: isSelected, atLeadingEdge: atLeadingEdge,
+                    popover: $popover, editStart: { popover = .startCommand })
+            .repoPopovers($popover, repo: repo, arrowEdge: .trailing)
+            // The panel's row margins inside the row rather than the list's insets around it, so the
+            // whole row takes the hover, gaps between rows included, as in the panel: with the list's
+            // insets, only the line's content did, and the buttons came and went between rows.
+            .padding(.leading, 8)
+            .padding(.trailing, 6)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .tracksLeadingEdge($atLeadingEdge)
+            .copiedConfirmation(copied, alignment: .trailing)
+            .listRowInsets(EdgeInsets())
+            .contextMenu {
+                RepoContextMenu(repo: repo, store: store, agent: options.agent, popover: $popover,
+                                editStart: { popover = .startCommand }, copyPath: {
+                    Pasteboard.copy(repo.path)
+                    copied += 1
+                }, inWindow: true) {
+                    // The window's notes pane, beside this repository, rather than a popover over it.
+                    store.selectedPath = repo.path
+                    showNotes = true
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
             }
-        }
     }
 }
 

@@ -38,7 +38,8 @@ final class PortModel: ObservableObject {
     @Published private(set) var isRefreshingByHand = false
     /// Last 5 minutes of total dev-server usage, one sample per scan.
     @Published var usageHistory: [UsageSample] = []
-    let colorSlots = ColorSlots()
+    /// Processes that need looking at: busy for a minute or growing in memory, by row id.
+    @Published private(set) var strain: [String: UsageStrain] = [:]
     /// Row ids being restarted, and favorite keys being started.
     @Published var busy: Set<String> = []
     /// Why the last restart, start or stop didn't work.
@@ -50,6 +51,10 @@ final class PortModel: ObservableObject {
     /// the panel was closed or showing Repos, and clicks waiting behind that felt slow.
     private var latest: [ListeningProcess] = []
     private var usage: [UsageSample] = []
+    /// Each process's own usage over the same five minutes, by row id, to tell one that's straining
+    /// (`strain`) from one that's only big. Dropped with the process.
+    private var processUsage: [String: [UsageSample]] = [:]
+    private var latestStrain: [String: UsageStrain] = [:]
     private var visibility: [NSObjectProtocol] = []
     private var tabChange: AnyCancellable?
 
@@ -61,6 +66,7 @@ final class PortModel: ObservableObject {
         guard isShown else { return }
         if processes != latest { processes = latest }
         if usageHistory.count != usage.count || usageHistory.last?.date != usage.last?.date { usageHistory = usage }
+        if strain != latestStrain { strain = latestStrain }
     }
 
     /// Ids we stopped ourselves, so their disappearance isn't reported as a crash.
@@ -224,13 +230,27 @@ final class PortModel: ObservableObject {
         // Docker container rows share the backend's pid, so count each pid once.
         var seen = Set<Int32>()
         let unique = dev.filter { seen.insert($0.pid).inserted }
+        let now = Date()
         usage.append(UsageSample(
-            date: Date(),
+            date: now,
             cpu: unique.compactMap(\.cpu).reduce(0, +),
             memory: unique.compactMap(\.memory).reduce(0, +)
         ))
-        let cutoff = Date().addingTimeInterval(-5 * 60)
+        let cutoff = now.addingTimeInterval(-5 * 60)
         usage.removeAll { $0.date < cutoff }
+
+        var history: [String: [UsageSample]] = [:]
+        for process in unique {
+            var samples = processUsage[process.id] ?? []
+            samples.append(UsageSample(date: now, cpu: process.cpu ?? 0, memory: process.memory ?? 0))
+            samples.removeAll { $0.date < cutoff }
+            history[process.id] = samples
+        }
+        processUsage = history
+        latestStrain = history.compactMapValues { samples in
+            let strain = UsageStrain(samples)
+            return strain.isEmpty ? nil : strain
+        }
     }
 
     private func notifyChanges(from old: [ListeningProcess], to new: [ListeningProcess]) {

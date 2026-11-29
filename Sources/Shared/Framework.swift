@@ -74,6 +74,16 @@ public struct Framework: Hashable, Codable {
     public static let php = Framework(title: "PHP", logo: "php", hex: "777BB4", category: .runtime)
     public static let go = Framework(title: "Go", logo: "go", hex: "00ADD8", category: .runtime)
     public static let rust = Framework(title: "Rust", logo: "rust", hex: nil, category: .runtime)
+    public static let java = Framework(title: "Java", logo: "openjdk", hex: nil, category: .runtime)
+    public static let dotnet = Framework(title: ".NET", logo: "dotnet", hex: "512BD4", category: .runtime)
+    public static let elixir = Framework(title: "Elixir", logo: "elixir", hex: nil, category: .runtime)
+
+    /// Local servers and tunnels a developer runs beside their apps.
+    public static let ollama = Framework(title: "Ollama", logo: "ollama", hex: nil, category: .server)
+    public static let nginx = Framework(title: "NGINX", logo: "nginx", hex: "009639", category: .server)
+    public static let caddy = Framework(title: "Caddy", logo: "caddy", hex: "1F88C0", category: .server)
+    public static let ngrok = Framework(title: "ngrok", logo: "ngrok", hex: nil, category: .server)
+    public static let cloudflared = Framework(title: "Cloudflare Tunnel", logo: "cloudflare", hex: "F38020", category: .server)
 
     /// Matched against the words of the command line (split on spaces and slashes).
     private static let commandTokens: [(Framework, Set<String>)] = [
@@ -111,11 +121,29 @@ public struct Framework: Hashable, Codable {
         (.express, "express"), (.vue, "vue"), (.react, "react"),
     ]
 
-    /// Matched as a prefix of the lowercased process name (python3.12, node22, ...).
+    /// Matched as a prefix of the lowercased process name (python3.12, node22, ...). Elixir and
+    /// Phoenix run in the Erlang VM, whose process is beam.smp.
     private static let runtimes: [(Framework, String)] = [
         (.node, "node"), (.bun, "bun"), (.deno, "deno"),
         (.python, "python"), (.ruby, "ruby"), (.php, "php"),
+        (.java, "java"), (.dotnet, "dotnet"), (.elixir, "beam"),
+        (.ollama, "ollama"), (.nginx, "nginx"), (.caddy, "caddy"),
+        (.ngrok, "ngrok"), (.cloudflared, "cloudflared"),
     ]
+
+    /// The framework of a running program that names none in its command: a server compiled from
+    /// the project it runs in (Go, Rust, Swift, .NET, whose process is named after the binary), or a
+    /// JVM that's a Spring or Ktor app. Read from the project's files, so only for those, and only
+    /// when the binary was built there (or by `go run`, which builds into a temporary folder): a
+    /// language server or another tool started in a project would otherwise wear its logo.
+    public static func detect(compiled executable: String, processName: String, in folder: String?) -> Framework? {
+        guard let folder, folder != "/", folder != NSHomeDirectory() else { return nil }
+        let builtHere = executable.hasPrefix(folder + "/") || executable.contains("/go-build")
+        if builtHere { return detect(projectAt: folder) }
+        guard processName.lowercased().hasPrefix("java") else { return nil }
+        let project = detect(projectAt: folder)
+        return project == .spring ? project : nil
+    }
 
     public static func detect(command: String, processName: String, dependencies: Set<String>) -> Framework? {
         let tokens = Set(command.split(whereSeparator: { $0 == " " || $0 == "/" }).map(String.init))

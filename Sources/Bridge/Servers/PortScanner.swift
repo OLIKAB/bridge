@@ -68,6 +68,28 @@ struct ListeningProcess: Identifiable, Hashable {
 enum PortScanner {
     private static let cpuSampler = CPUSampler()
 
+    /// Projects read for a compiled server's framework, by binary and folder, as the scan runs every
+    /// few seconds and a binary's project doesn't change under it.
+    nonisolated(unsafe) private static var compiledCache: [String: Framework?] = [:]
+    private static let compiledLock = NSLock()
+
+    private static func framework(command: String, name: String, executable: String, cwd: String?,
+                                  dependencies: Set<String>) -> Framework? {
+        let named = Framework.detect(command: command, processName: name, dependencies: dependencies)
+        guard named == nil || named == .java else { return named }
+        let key = "\(executable)\n\(cwd ?? "")"
+        compiledLock.lock()
+        let cached = compiledCache[key]
+        compiledLock.unlock()
+        let project = cached ?? Framework.detect(compiled: executable, processName: name, in: cwd)
+        if cached == nil {
+            compiledLock.lock()
+            compiledCache[key] = .some(project)
+            compiledLock.unlock()
+        }
+        return project ?? named
+    }
+
     static func scan() -> [ListeningProcess] {
         var portsByPid: [Int32: Set<Int>] = [:]
         for pid in NativeProcess.allPids() {
@@ -92,7 +114,8 @@ enum PortScanner {
                 cwd: cwd,
                 projectRoot: package?.root ?? cwd,
                 packageName: package?.name,
-                framework: Framework.detect(command: command, processName: name, dependencies: package?.dependencies ?? []),
+                framework: framework(command: command, name: name, executable: NativeProcess.executablePath(of: pid) ?? "",
+                                     cwd: cwd, dependencies: package?.dependencies ?? []),
                 uptime: started.map { now.timeIntervalSince($0) },
                 cpu: cpuSampler.percent(pid: pid, cpuTime: NativeProcess.cpuTime(of: pid)),
                 memory: NativeProcess.footprint(of: pid),

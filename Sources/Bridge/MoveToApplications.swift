@@ -49,7 +49,11 @@ enum MoveToApplications {
 
     private static func move(from running: String, original: String, fromDiskImage: Bool) throws {
         let files = FileManager.default
-        let destination = "/Applications/" + (running as NSString).lastPathComponent
+        // A standard account (common on work Macs) can't write to /Applications: the one in the home
+        // folder then, which Spotlight and Launchpad find as well.
+        let folder = files.isWritableFile(atPath: "/Applications") ? "/Applications" : NSHomeDirectory() + "/Applications"
+        try files.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let destination = folder + "/" + (running as NSString).lastPathComponent
 
         if files.fileExists(atPath: destination) {
             // An older Bridge may still be running from there; it has to quit before it's replaced.

@@ -86,7 +86,7 @@ struct ServersPanel: View {
                 UsageHeader(
                     samples: model.usageHistory,
                     processes: model.processes.filter { !$0.isSystem },
-                    colorSlots: model.colorSlots,
+                    strain: model.strain,
                     showGraphs: model.showUsageGraphs,
                     showBreakdown: model.showTopConsumers,
                     onSelect: reveal

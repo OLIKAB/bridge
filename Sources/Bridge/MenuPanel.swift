@@ -66,7 +66,8 @@ struct MenuPanel: View {
                             if let failure { notice = failure }
                         }
                     case .settings: SettingsPage(store: store, done: closePage)
-                    case .setup: SettingsPage(store: store, isFirstRun: true, done: closePage)
+                    // On to finding repositories in place: back to an empty list first was one more click.
+                    case .setup: SettingsPage(store: store, isFirstRun: true) { self.page = .importRepos }
                     case .startCommand(let path):
                         if let repo = store.repos.first(where: { $0.path == path }) {
                             StartCommandEditor(repo: repo, isPage: true, dismiss: closePage)
@@ -441,13 +442,7 @@ struct MenuPanel: View {
     }
 
     private var rowOptions: RepoRowOptions {
-        RepoRowOptions(
-            showSkills: store.showSkills,
-            hasPrompt: store.pendingClaudePrompt != nil && agent.info.can(.initialPrompt),
-            withChrome: store.agentWithBrowser && agent.info.can(.browser),
-            agent: agent.info,
-            terminalName: agent.agentPlaceName
-        )
+        RepoRowOptions(store: store, agent: agent, withPrompt: true)
     }
 }
 
@@ -476,34 +471,52 @@ private struct RepoGroupHeader: View {
     @ObservedObject var store: RepoStore
 
     var body: some View {
-        let changed = section.items.filter(\.hasLocalWork).count
-        let running = section.items.filter(\.server.isActive)
-        // Apps still to be built are left out: their build is a step of its own, from their row.
-        let startable = section.items.filter { !$0.isMissing && !$0.server.isActive && $0.startCommand != nil && !$0.needsBuild }
         GroupHeader(section: section.name, title: section.title, count: section.items.count, tab: .repos) {
-            HStack(spacing: 8) {
-                RollingCount(value: changed) { Text("\(Image(systemName: "pencil")) \($0)") }
-                if !running.isEmpty {
-                    HStack(spacing: 3) {
-                        Circle().fill(.green).frame(width: 6, height: 6)
-                        RollingCount(value: running.count) { Text(verbatim: String($0)) }
-                    }
-                }
-            }
+            RepoGroupSummary(repos: section.items)
         } menu: {
-            if !startable.isEmpty {
-                Button(startable.count == 1 ? "Start 1 app" : "Start \(startable.count) apps") {
-                    for repo in startable {
-                        guard let command = repo.startCommand else { continue }
-                        if repo.startsInTerminal { DevWorkspace.runInTerminal(command, in: repo.path) } else { repo.server.start(command) }
-                    }
+            RepoGroupAppActions(repos: section.items)
+        }
+    }
+}
+
+/// A folded group's sum: how many repositories have local work, and how many apps run.
+struct RepoGroupSummary: View {
+    let repos: [Repository]
+
+    var body: some View {
+        let running = repos.filter(\.server.isActive).count
+        HStack(spacing: 8) {
+            RollingCount(value: repos.filter(\.hasLocalWork).count) { Text("\(Image(systemName: "pencil")) \($0)") }
+            if running > 0 {
+                HStack(spacing: 3) {
+                    Circle().fill(.green).frame(width: 6, height: 6)
+                    RollingCount(value: running) { Text(verbatim: String($0)) }
                 }
             }
-            if !running.isEmpty {
-                Button(running.count == 1 ? "Stop 1 app" : "Stop \(running.count) apps") {
-                    for repo in running {
-                        if repo.server.external != nil { repo.server.stopExternal() } else { repo.server.stop() }
-                    }
+        }
+    }
+}
+
+/// Starts or stops every app in a group at once, like a client's front and back end.
+struct RepoGroupAppActions: View {
+    let repos: [Repository]
+
+    var body: some View {
+        let running = repos.filter(\.server.isActive)
+        // Apps still to be built are left out: their build is a step of its own, from their row.
+        let startable = repos.filter { !$0.isMissing && !$0.server.isActive && $0.startCommand != nil && !$0.needsBuild }
+        if !startable.isEmpty {
+            Button(startable.count == 1 ? "Start 1 app" : "Start \(startable.count) apps") {
+                for repo in startable {
+                    guard let command = repo.startCommand else { continue }
+                    if repo.startsInTerminal { DevWorkspace.runInTerminal(command, in: repo.path) } else { repo.server.start(command) }
+                }
+            }
+        }
+        if !running.isEmpty {
+            Button(running.count == 1 ? "Stop 1 app" : "Stop \(running.count) apps") {
+                for repo in running {
+                    if repo.server.external != nil { repo.server.stopExternal() } else { repo.server.stop() }
                 }
             }
         }
@@ -599,10 +612,7 @@ private struct RepoRow: View {
     /// This repository's background sessions, and whether one is starting.
     let sessions: [ClaudeSession]
     let isStartingSession: Bool
-    private var groups: RepoGroups { .shared }
     private var expansion: ExpandedRepo { .shared }
-    private var claude: BackgroundClaude { .shared }
-    @State private var showNewGroup = false
     /// Counts copies made from the row, for the "Copied" confirmation on it.
     @State private var copied = 0
     @State private var hovering = false
@@ -610,10 +620,7 @@ private struct RepoRow: View {
     @State private var atLeadingEdge = false
     /// The commit message, shared with the main window's commit box. Only this row and that box observe it.
     @ObservedObject var draft: CommitDraft
-    @State private var showNotes = false
-    @State private var showSkillPicker = false
-    @State private var showBackgroundClaude = false
-    @State private var showPublish = false
+    @State private var popover: RepoPopover?
     @FocusState private var commitFocused: Bool
 
     init(repo: Repository, store: RepoStore, options: RepoRowOptions, sessions: [ClaudeSession], isStartingSession: Bool) {
@@ -636,69 +643,24 @@ private struct RepoRow: View {
         }
     }
 
-    /// Whether one of the row's popovers is open: the row then stays as it is under the pointer, buttons
-    /// and highlight, so nothing moves while the popover points at it.
-    private var hasPopover: Bool {
-        showNotes || showSkillPicker || showBackgroundClaude || showPublish || showNewGroup
-    }
-
     /// The start command editor, as a page of the panel (`PanelPage.startCommand`).
     private func editStart() {
         PanelState.shared.open(.startCommand(path: repo.path))
     }
 
-    /// Hovered, open, or with a popover open: shows the buttons, the star and the highlight.
-    private var isActive: Bool { hovering || isExpanded || hasPopover }
-
-    /// Nothing going on: no changes or commits to move, no app running, no Claude session, nothing wrong.
-    private var isQuiet: Bool {
-        !isActive && !repo.isMissing && repo.error == nil && !repo.needsAgentLogin && repo.activity == nil
-            && !repo.hasLocalWork && (repo.status?.behind ?? 0) == 0 && !server.isActive && sessions.isEmpty
-    }
+    /// Hovered, open, or with a popover open: shows the buttons, the star and the highlight. With a
+    /// popover open the row stays as it is under the pointer, so nothing moves while it points at it.
+    private var isActive: Bool { hovering || isExpanded || popover != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                title
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                // The state while resting, the buttons under the pointer, while open or while one of
-                // its popovers is. A missing folder always shows its Locate and Remove. Both are always
-                // laid out, one of them invisible, so the right side is as wide either way: the name
-                // doesn't move when they swap, and a popover from a button keeps its anchor.
-                let showsActions = isActive || repo.isMissing
-                ZStack(alignment: .trailing) {
-                    badges.fadesIn(!showsActions)
-                    actions.fadesIn(showsActions)
-                }
-            }
-            // One height in both tabs, so a repository and a server row are equally tall.
-            .frame(height: PanelRowMetrics.lineHeight)
+            RepoRowLine(repo: repo, store: store, options: options, sessions: sessions, isStartingSession: isStartingSession,
+                        isActive: isActive, atLeadingEdge: atLeadingEdge, popover: $popover, isExpanded: isExpanded,
+                        editStart: editStart, prompt: { store.pendingClaudePrompt })
             // Anchored to the whole top line, which is as wide whatever its right side shows, so a
             // popover doesn't shift when the buttons take the badges' place. Here rather than on the
             // strip below, so they can open from the context menu before that strip exists.
-            .panelPopover(isPresented: $showNotes, arrowEdge: .bottom) {
-                    NotesView(repo: repo).frame(width: 340, height: 280)
-                }
-                .panelPopover(isPresented: $showSkillPicker, arrowEdge: .bottom) {
-                    SkillPicker(repo: repo) { showSkillPicker = false }
-                }
-                .panelPopover(isPresented: $showBackgroundClaude, arrowEdge: .bottom) {
-                    BackgroundClaudeForm(repo: repo, prompt: store.pendingClaudePrompt) { showBackgroundClaude = false }
-                }
-                .background {
-                    Color.clear.panelPopover(isPresented: $showPublish, arrowEdge: .bottom) {
-                        PublishRepositoryForm(repo: repo) { showPublish = false }
-                    }
-                }
-                .overlay {
-                    Color.clear.allowsHitTesting(false).panelPopover(isPresented: $showNewGroup, arrowEdge: .bottom) {
-                        GroupNameForm(title: "New group with \(repo.displayName)", action: "Create") { name in
-                            groups.setGroup(name, ofRepo: repo.path)
-                            showNewGroup = false
-                        }
-                    }
-                }
+            .repoPopovers($popover, repo: repo, prompt: { store.pendingClaudePrompt })
             // The whole top line, gaps included, folds an open row away again. Buttons in it still take their own clicks.
             .contentShape(Rectangle())
             .onTapGesture(perform: rowClicked)
@@ -786,105 +748,11 @@ private struct RepoRow: View {
             if open && repo.hasChanges { DispatchQueue.main.async { commitFocused = true } }
         }
         .contextMenu {
-            // Opening and looking first, then what's done to it, how it's organized, its settings, and
-            // the destructive ones last. The editors are one submenu: a line each made the menu long.
-            Button("Open in the Bridge window") { MainWindow.shared.show(store, selecting: repo) }
-            Menu("Open in") {
-                ForEach(Editor.installed) { editor in
-                    AppMenuButton(editor.name, icon: editor.menuIcon) { editor.open(repo.path) }
-                }
-            }
-            GitHubMenuItems(repo: repo) { showPublish = true }
-            if !repo.isMissing {
-                Divider()
-                Menu("Switch branch") { BranchMenuItems(repo: repo, store: store) }
-                if options.agent.can(.background) {
-                    Button("Run \(options.agent.name) in background…") { showBackgroundClaude = true }
-                }
-            }
-            Divider()
-            // A checkmark, as for other on/off items, rather than a title that flips between two wordings.
-            Toggle("Favorite", isOn: $repo.isFavorite)
-            RepoColorMenu(repo: repo)
-            GroupMenu(current: groups.group(ofRepo: repo.path), set: { groups.setGroup($0, ofRepo: repo.path) }) { showNewGroup = true }
-            Divider()
-            Button("Notes…") { showNotes = true }
-            if options.agent.can(.skills) {
-                Button("\(options.agent.name) skills…") { showSkillPicker = true }
-            }
-            Button("Start command…", action: editStart)
-            Divider()
-            Button("Copy path") {
+            RepoContextMenu(repo: repo, store: store, agent: options.agent, popover: $popover, editStart: editStart) {
                 Pasteboard.copy(repo.path)
                 copied += 1
             }
-            Divider()
-            Button("Remove from Bridge") { store.remove(repo) }
-            Button("Move to Trash…") {
-                // Shown in the row like a failed git command; the row is gone when it worked.
-                Task { if let error = await store.moveToTrash(repo) { repo.error = error } }
-            }
         }
-    }
-
-    private var title: some View {
-        HStack(spacing: 0) {
-            LeadingStar(isFavorite: repo.isFavorite, isShown: atLeadingEdge) { repo.isFavorite.toggle() }
-            RepoColorStripe(repo: repo, isReaching: atLeadingEdge)
-            HStack(spacing: 6) {
-            if let framework = repo.framework {
-                FrameworkLogo(framework: framework, size: 14)
-                    .opacity(isQuiet ? 0.5 : 1)
-            }
-            Text(verbatim: repo.displayName)
-                .font(.system(.body, weight: .semibold))
-                .foregroundStyle(isQuiet ? .secondary : .primary)
-                .lineLimit(1)
-            if repo.isMissing {
-                Text("Folder not found").font(.caption).foregroundStyle(.red)
-            } else if !["main", "master"].contains(repo.currentBranch) {
-                // Only worth a chip when it isn't the usual default branch. A branch name looks like
-                // something to click to change branch, so it is.
-                BranchSwitcher(repo: repo, store: store)
-            }
-            }
-        }
-    }
-
-    /// What's particular to this repository, in grey, with color only where it needs you: a Claude
-    /// session that needs you, a running app, something that failed.
-    private var badges: some View {
-        HStack(spacing: 10) {
-            if repo.activity != nil {
-                ProgressView().controlSize(.mini)
-            }
-            sessionBadge
-            // Always there (empty while zero), so a count that drops to zero can roll down and fade.
-            // A status not read yet counts as nothing to show.
-            let status = repo.status
-            RollingCount(value: status?.files.count ?? 0) { Text("\(Image(systemName: "pencil")) \($0)") }
-            RollingCount(value: status?.behind ?? 0) { Text(verbatim: "↓\($0)") }
-            RollingCount(value: status?.ahead ?? 0) { Text(verbatim: "↑\($0)") }
-            ServerBadge(server: server)
-        }
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(.secondary)
-        .frame(height: 22)
-        .fixedSize()
-    }
-
-    /// One mark for the repository's background Claude sessions, the one that needs you most.
-    @ViewBuilder private var sessionBadge: some View {
-        if let mark = sessionMark { SessionMarkView(mark: mark) }
-    }
-
-    private var sessionMark: SessionMark? {
-        if isStartingSession { return .working }
-        if sessions.contains(where: { $0.state == .blocked }) { return .blocked }
-        if sessions.contains(where: { $0.state == .failed }) { return .failed }
-        if sessions.contains(where: { $0.state == .working }) { return .working }
-        if sessions.contains(where: { $0.state == .done }) { return .done }
-        return nil
     }
 
     /// Whether the open row has the commit field, which then carries the status (see `commitPlaceholder`).
@@ -903,7 +771,7 @@ private struct RepoRow: View {
                 .lineLimit(2)
         }
         if (options.showsSkills && !repo.skills.isEmpty) || !repo.notes.isEmpty {
-            ShortcutStrip(repo: repo, options: options, showNotes: $showNotes, showSkillPicker: $showSkillPicker)
+            ShortcutStrip(repo: repo, options: options, popover: $popover)
         }
         if !sessions.isEmpty {
             ClaudeSessionList(sessions: sessions)
@@ -956,96 +824,13 @@ private struct RepoRow: View {
         return text
     }
 
-    private var actions: some View {
-        // Room between Pull and Push so the two bezels don't run together; icon buttons have their own margin.
-        HStack(spacing: 4) {
-            if repo.isMissing {
-                Button("Locate…") { Task { repo.error = await store.locateWithPanel(repo) } }
-                Button("Remove from Bridge") { store.remove(repo) }
-            } else if repo.activity != nil {
-                ProgressView().controlSize(.small).frame(width: 24, height: 22)
-            } else {
-                // Publishing a local-only repository sits where Push goes once it's published, so its
-                // next step is in the same spot.
-                ForEach(repo.syncSteps, id: \.self) { step in
-                    switch step {
-                    case .pull: Button("Pull") { step.perform(on: repo) }
-                    case .publishRepository: Button("Publish") { showPublish = true }.prominentButton()
-                    case .publishBranch, .push:
-                        Button(step == .push ? "Push" : "Publish") { step.perform(on: repo) }.prominentButton()
-                    }
-                }
-            }
-            if !repo.isMissing {
-                // No star here: it sits by the name (see `title`). Its editor is a page of the panel.
-                ServerControls(repo: repo, editStart: editStart)
-                if isStartingSession {
-                    // The first `claude --bg` can take a while to start Claude Code's service; without this nothing seems to happen.
-                    ProgressView().controlSize(.small).frame(width: 24, height: 22)
-                } else if options.agent.isInstalled {
-                    agentButton
-                }
-            }
-            if isExpanded {
-                IconButton(systemName: "macwindow", help: "Open in the Bridge window") {
-                    MainWindow.shared.show(store, selecting: repo)
-                }
-            }
-            // That the row opens, and to what, wasn't findable: a disclosure chevron says so, with the
-            // buttons rather than on every resting row, where it would only be more to scan past.
-            Button { expansion.toggle(repo.path) } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .disclosureRotation(isExpanded)
-                    .frame(width: 16, height: 22)
-            }
-            .buttonStyle(.panel)
-            .panelTooltip(isExpanded ? "Fold away" : "Show changes, commit, skills and Claude sessions")
-            .accessibilityLabel(isExpanded ? "Fold" : "Unfold")
-        }
-        // Small buttons in a line as tall as the resting badges, so a row keeps its height when the
-        // buttons replace them under the pointer. A taller row moved out from under the pointer,
-        // which ended the hover and swapped the badges back: the row flickered.
-        .controlSize(.small)
-        .frame(height: 22)
-        .fixedSize()
-    }
-
     private func commit() {
         draft.commit(andPush: CommitLabel.pushes(canPush: repo.remote != nil), showsDescription: false)
     }
-
-    /// Opens the agent in a terminal in the repository, with the prompt typed at the top. ⌥-click (or
-    /// its right-click menu) runs it in the background instead, for agents that can.
-    private var agentButton: some View {
-        let agent = options.agent
-        let background = agent.can(.background)
-        var help = agentHelp(agent: agent.name, terminal: options.terminalName, prompt: options.hasPrompt ? "the prompt above" : nil, chrome: options.withChrome)
-        if background { help += "\n⌥-click to run it in the background instead" }
-        return IconButton(image: Agent.current.logo, help: help, hoverTint: Agent.current.tint, isHighlighted: options.hasPrompt,
-                          badge: options.withChrome ? Logo.chrome : nil) {
-            if ModifierKeys.shared.option && background {
-                // With a prompt typed at the top it starts right away; without one there's nothing to run yet.
-                if let prompt = store.pendingClaudePrompt {
-                    Task { await claude.start(prompt, in: repo) }
-                } else {
-                    showBackgroundClaude = true
-                }
-            } else {
-                DevWorkspace.openAgentInTerminal(repo.path, prompt: store.pendingClaudePrompt)
-            }
-        }
-        .contextMenu {
-            if background { Button("Run in background…") { showBackgroundClaude = true } }
-        }
-    }
-
 }
 
 /// A repository's app in its resting row: a green dot and the port while it runs, a red mark if it crashed.
-
-private struct ServerBadge: View {
+struct ServerBadge: View {
     @ObservedObject var server: DevServer
     /// 1 while the port glows green as the app starts answering (its address appears), fading to 0,
     /// as in the Servers tab: the moment it's ready shows without watching for it.
@@ -1346,13 +1131,12 @@ private struct ClaudeComposer: View {
 private struct ShortcutStrip: View {
     @ObservedObject var repo: Repository
     let options: RepoRowOptions
-    @Binding var showNotes: Bool
-    @Binding var showSkillPicker: Bool
+    @Binding var popover: RepoPopover?
 
     var body: some View {
         FlowLayout(spacing: 4) {
             if !repo.notes.isEmpty {
-                Chip(help: firstLine(of: repo.notes)) { showNotes = true } label: {
+                Chip(help: firstLine(of: repo.notes)) { popover = .notes } label: {
                     Image(systemName: "note.text")
                 }
             }
@@ -1376,7 +1160,7 @@ private struct ShortcutStrip: View {
                         Button("Unpin \(skill)") { repo.skills.removeAll { $0 == skill } }
                     }
                 }
-                Chip(help: "Pin a \(agent.name) skill") { showSkillPicker = true } label: {
+                Chip(help: "Pin a \(agent.name) skill") { popover = .skills } label: {
                     Image(systemName: "plus")
                 }
             }
@@ -1449,7 +1233,7 @@ struct FlowLayout: Layout {
 }
 
 /// Type a skill (or any prompt) to pin, picking from the skills Claude Code has installed.
-private struct SkillPicker: View {
+struct SkillPicker: View {
     @ObservedObject var repo: Repository
     let dismiss: () -> Void
     @State private var text = ""
@@ -1951,7 +1735,7 @@ struct BranchChip: View {
 }
 
 /// The branch chip in a repository row, as a menu of its branches to switch to.
-private struct BranchSwitcher: View {
+struct BranchSwitcher: View {
     @ObservedObject var repo: Repository
     let store: RepoStore
     @State private var hovering = false
@@ -1973,7 +1757,7 @@ private struct BranchSwitcher: View {
 }
 
 /// Local branches to switch to, most recent first, with the current one checked; the rest in the window.
-private struct BranchMenuItems: View {
+struct BranchMenuItems: View {
     @ObservedObject var repo: Repository
     let store: RepoStore
 

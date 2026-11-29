@@ -426,13 +426,16 @@ final class RepoStore: ObservableObject {
 
     // MARK: New projects
 
-    /// Where new projects go: the last folder chosen, or else the folder most repositories are in.
+    /// Where new projects go: the last folder chosen, or else the folder most repositories are in, or
+    /// else ~/Developer (made when first used; Finder gives it its own icon). Not Documents: macOS asks
+    /// before Bridge may write there, and a new user's first clone then stopped at a dialog that closed
+    /// the panel, or failed with "Operation not permitted" when it was refused.
     var newProjectFolder: String {
         get {
             if let saved = UserDefaults.standard.string(forKey: "newProjectFolder") { return saved }
             let parents = Dictionary(grouping: repos.map { ($0.path as NSString).deletingLastPathComponent }, by: { $0 })
             return parents.max { $0.value.count < $1.value.count }?.key
-                ?? (NSHomeDirectory() as NSString).appendingPathComponent("Documents")
+                ?? (NSHomeDirectory() as NSString).appendingPathComponent("Developer")
         }
         set { UserDefaults.standard.set(newValue, forKey: "newProjectFolder") }
     }

@@ -13,6 +13,12 @@ final class SetupCheck: ObservableObject {
         case checking
         case ok(String)
         case missing(String)
+        /// Not set up, but plenty of people work without it (an SSH key instead of the GitHub CLI, no
+        /// coding agent, a git identity set per folder): shown with its fix, in grey, and never counted
+        /// as something that needs attention, or Settings would say so for good.
+        case optional(String)
+
+        var isMissing: Bool { if case .missing = self { true } else { false } }
     }
 
     @Published private(set) var git: State = .checking
@@ -27,7 +33,7 @@ final class SetupCheck: ObservableObject {
     @Published private(set) var isChecking = false
 
     var allOK: Bool {
-        [git, identity, gitHub, claude].allSatisfy { if case .ok = $0 { true } else { false } }
+        [git, identity, gitHub, claude].allSatisfy { !$0.isMissing && $0 != .checking }
     }
 
     struct Result: Sendable {
@@ -87,7 +93,13 @@ final class SetupCheck: ObservableObject {
         if gitWorks {
             let name = run(Git.executable, ["config", "--global", "user.name"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             let email = run(Git.executable, ["config", "--global", "user.email"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            identity = name.isEmpty || email.isEmpty ? .missing("Commits need a name and an email") : .ok("\(name) <\(email)>")
+            // An identity set per folder (`includeIf` in the global config, one for work and one for the
+            // rest) has no global name on purpose, and saving one here would put it on every commit.
+            let perFolder = !run(Git.executable, ["config", "--global", "--get-regexp", #"^includeif\."#]).stdout
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            identity = !name.isEmpty && !email.isEmpty ? .ok("\(name) <\(email)>")
+                : perFolder ? .optional("Set per folder with includeIf, or set one for everything here")
+                : .missing("Commits need a name and an email")
         } else {
             identity = .missing("Needs git first")
         }
@@ -102,8 +114,11 @@ final class SetupCheck: ObservableObject {
 
         let host = GitHosts.gitHub
         let gh = host.executable(path: env["PATH"] ?? "")
+        // Without the CLI, pushing and pulling work with an SSH key all the same (and someone on GitLab
+        // only doesn't need it): it's for publishing, pull requests and cloning from a list. Installed
+        // and logged out is a setup left half done, so that one needs attention.
         let gitHub: State = gh.map { state(host.loginState(executable: $0, environment: env), loggedOut: "The \(host.cliName) isn't logged in") }
-            ?? .missing("\(host.cliName) not installed, an SSH key on \(host.name) works too")
+            ?? .optional("For publishing, pull requests and cloning. Pushing works with an SSH key without it")
 
         let lab = GitHosts.gitLab
         let gitLab: State? = lab.executable(path: env["PATH"] ?? "").map {
@@ -112,8 +127,13 @@ final class SetupCheck: ObservableObject {
 
         let agent = Agent.current
         let claudePath = agent.executable(path: env["PATH"] ?? "")
+        // Not installed while on Automatic: there's no agent on this Mac at all, which is fine for
+        // someone who only wants git and servers. One picked by name and missing was meant to be there.
+        let picked = UserDefaults.standard.string(forKey: CodingAgents.preferenceKey) ?? CodingAgents.automatic
         let claude: State = claudePath.map { state(agent.loginState(executable: $0, environment: env), loggedOut: "\(agent.name) isn't logged in") }
-            ?? .missing("\(agent.name) isn't installed")
+            ?? (picked == CodingAgents.automatic
+                ? .optional("No coding agent found. Install one, or pick None under Coding agent")
+                : .missing("\(agent.name) isn't installed"))
 
         return Result(
             git: git, identity: identity, gitHub: gitHub, gitLab: gitLab, claude: claude,
@@ -255,17 +275,20 @@ struct SetupCheckRows: View {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             case .missing:
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+            case .optional:
+                Image(systemName: "circle").foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .accessibilityValue(isOK(state) ? "Done" : "Needs attention")
+                    .accessibilityValue(isOK(state) ? "Done" : state.isMissing ? "Needs attention" : "Optional")
                 switch state {
                 case .checking:
                     Text("Checking…").font(.caption).foregroundStyle(.secondary)
                 case .ok(let detail):
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                case .missing(let detail):
+                case .missing(let detail), .optional(let detail):
                     Text(detail).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     fix().controlSize(.small)
                 }
             }

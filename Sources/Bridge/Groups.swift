@@ -400,12 +400,23 @@ struct GroupHeader<Summary: View, Menu: View>: View {
         menu
         if let section {
             Divider()
-            Button("Rename…") { renaming = true }
-            if groups.names.first != section { Button("Move up") { groups.move(section, by: -1) } }
-            if groups.names.last != section { Button("Move down") { groups.move(section, by: 1) } }
-            Divider()
-            Button("Ungroup") { groups.ungroup(section) }
+            GroupActions(group: section) { renaming = true }
         }
+    }
+}
+
+/// What's done to a group itself from its header's menu, in the panel and the window's sidebar.
+struct GroupActions: View {
+    let group: String
+    let rename: () -> Void
+    @ObservedObject private var groups = RepoGroups.shared
+
+    var body: some View {
+        Button("Rename…", action: rename)
+        if groups.names.first != group { Button("Move up") { groups.move(group, by: -1) } }
+        if groups.names.last != group { Button("Move down") { groups.move(group, by: 1) } }
+        Divider()
+        Button("Ungroup") { groups.ungroup(group) }
     }
 }
 

@@ -154,6 +154,18 @@ final class RepoImport: ObservableObject {
 
     var missingPermissions: [String] { Self.protectedFolders.filter { !allowedFolders.contains($0) } }
 
+    /// Guarded folders the user let Bridge search but macOS doesn't (they said no to its dialog, or
+    /// turned it off in System Settings). Allowed here and refused there, the search found nothing in
+    /// them and said nothing, and the way to ask again was gone: macOS asks only once.
+    @Published private(set) var deniedFolders: [String] = []
+
+    /// Privacy & Security › Files and Folders, where a folder refused once is allowed again.
+    static let privacySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
+
+    private nonisolated static func canRead(_ folder: String) -> Bool {
+        (try? FileManager.default.contentsOfDirectory(atPath: folder)) != nil
+    }
+
     /// Lets the search into Documents and Desktop. macOS asks about each, which closes the panel, so
     /// it opens again on this page when the search is done.
     func allowProtectedFolders() {
@@ -203,8 +215,13 @@ final class RepoImport: ObservableObject {
         var keys = Set(store.repos.compactMap { repo in repo.host.flatMap { host in repo.hostedName.map { Self.key(host, $0) } } })
         let roots = searchRoots(bridgePaths: Array(inBridge))
         self.roots = roots
+        let guarded = Self.protectedFolders.filter { allowedFolders.contains($0) }
         Task {
-            let paths = await Task.detached { Self.findRepositories(in: roots) }.value
+            // Read after the search, which is what makes macOS ask: by then the answer is in.
+            let (paths, denied) = await Task.detached {
+                (Self.findRepositories(in: roots), guarded.filter { !Self.canRead($0) })
+            }.value
+            if denied != deniedFolders { deniedFolders = denied }
             // Bridge's own are looked at too: their remotes say which repositories on the host are here already.
             let described = await Self.describe(paths)
             keys.formUnion(described.filter { inBridge.contains($0.path) }.compactMap(\.hostedKey))
@@ -560,6 +577,8 @@ struct ImportRepositoriesForm: View {
     /// Called with what was done, for the panel to show, or nil when nothing was.
     let done: (String?) -> Void
     @ObservedObject private var model = RepoImport.shared
+    /// Whether git works, for a line saying why nothing could be read.
+    @ObservedObject private var setup = SetupCheck.shared
     @State private var filter = ""
     @State private var cloneFolder = ""
     @FocusState private var filterFocused: Bool
@@ -612,6 +631,12 @@ struct ImportRepositoriesForm: View {
             if cloneFolder.isEmpty { cloneFolder = store.newProjectFolder }
             // Fresh unless it was searched a moment ago (the panel opened again after a permission dialog).
             if model.lastSearch.map({ Date().timeIntervalSince($0) > 60 }) ?? true { model.search() }
+            if setup.git == .checking { setup.run() }
+        }
+        // Back from System Settings with a refused folder allowed there (or git installed): look again.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !model.deniedFolders.isEmpty { model.search() }
+            if setup.git.isMissing { setup.run() }
         }
         .focusesWhenShown { filterFocused = true }
     }
@@ -674,17 +699,48 @@ struct ImportRepositoriesForm: View {
         let repos = model.found.filter { matches($0.path, $0.hostedName) }
         ChecklistHeading(title: "On this Mac", isLoading: model.isSearching)
         let missing = model.missingPermissions
-        if !missing.isEmpty {
-            // macOS asks once for each; the page comes back by itself when that's done.
+        let missingNames = missing.map { ($0 as NSString).lastPathComponent }.joined(separator: " and ")
+        let nothingFound = model.found.isEmpty && !model.isSearching
+        if setup.git.isMissing {
+            // Without git every repository read as having no commits, and none was ticked.
             ChecklistStatusLine {
-                Button("Search \(missing.map { ($0 as NSString).lastPathComponent }.joined(separator: " and ")) too…") {
-                    model.allowProtectedFolders()
+                Text("Repositories can't be read without git.")
+                Button("Install Command Line Tools") {
+                    DevWorkspace.runInTerminal("xcode-select --install", in: NSHomeDirectory(), kind: "setup")
                 }
                 .buttonStyle(.link)
             }
         }
-        if repos.isEmpty && !model.isSearching {
-            ChecklistStatusLine { Text(model.found.isEmpty ? "Nothing new." : "No matches.") }
+        if !missing.isEmpty {
+            // macOS asks once for each; the page comes back by itself when that's done.
+            if nothingFound {
+                // A first search that found nothing has most likely not looked where the code is yet:
+                // "Nothing new." beside a small link read as if Bridge had looked everywhere.
+                ChecklistStatusLine {
+                    Text("Nothing found in your home folder. Code is often kept in \(missingNames).")
+                }
+                Button("Search \(missingNames)") { model.allowProtectedFolders() }
+                    .controlSize(.small)
+                    .padding(.leading, 12)
+                    .padding(.vertical, 3)
+            } else {
+                ChecklistStatusLine {
+                    Button("Search \(missingNames) too…") { model.allowProtectedFolders() }
+                        .buttonStyle(.link)
+                }
+            }
+        }
+        if !model.deniedFolders.isEmpty {
+            ChecklistStatusLine {
+                Text("macOS doesn't let Bridge into \(model.deniedFolders.map { ($0 as NSString).lastPathComponent }.joined(separator: " and ")).")
+                Button("Open Privacy settings…") { NSWorkspace.shared.open(RepoImport.privacySettings) }
+                    .buttonStyle(.link)
+            }
+        }
+        if repos.isEmpty && !model.isSearching && !(nothingFound && !missing.isEmpty) {
+            ChecklistStatusLine {
+                Text(!model.found.isEmpty ? "No matches." : store.repos.isEmpty ? "No repositories found." : "Nothing new.")
+            }
         }
         let sections = localSections(repos)
         ForEach(sections, id: \.id) { section in
