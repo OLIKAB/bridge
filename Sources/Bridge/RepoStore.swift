@@ -419,6 +419,21 @@ final class RepoStore: ObservableObject {
         return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
+    /// Folders dropped from Finder on the panel or the window's sidebar: one that is (in) a repository
+    /// adds it; any other folder is searched for repositories, like Find in folder. A dropped file adds
+    /// the repository it's in. Says what couldn't be added, or nil.
+    func addDropped(_ urls: [URL]) async -> String? {
+        var misses: [String] = []
+        for url in urls where url.isFileURL {
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let folder = isFolder ? url.path : url.deletingLastPathComponent().path
+            if await add(folder) == nil { continue }
+            if isFolder, await scan(folder) > 0 { continue }
+            misses.append(url.lastPathComponent)
+        }
+        return misses.isEmpty ? nil : "No git repository in \(misses.joined(separator: ", "))"
+    }
+
     func addWithPanel() async -> String? {
         guard let path = chooseFolder(message: "Choose a git repository") else { return nil }
         return await add(path)

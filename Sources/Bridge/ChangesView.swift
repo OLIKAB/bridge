@@ -20,20 +20,27 @@ struct ChangesView: View {
             }
 
             if files.isEmpty {
-                ContentUnavailableView("No local changes", systemImage: "checkmark.circle")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Left empty: the diff's pane beside it says "No local changes" and offers the editor,
+                // and the same words with the same symbol in both panes read as said twice.
+                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                // Only the checkbox for all files: the tab above already says how many changed.
+                // The checkbox for all files and how many are staged (the tab above says how many changed),
+                // as tall as History's search line, so the line under it doesn't jump when switching tabs.
+                // The checkbox lines up with the rows' checkboxes below it.
                 HStack(spacing: 8) {
                     StageCheckbox(staging: overallStaging,
                                   help: overallStaging == .all ? "Unstage all" : "Stage all",
                                   label: "All files staged") {
                         Task { await repo.setStaged(files, overallStaging != .all) }
                     }
+                    Text(stagedSummary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Spacer()
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, MainLayout.rowContentInset)
+                .frame(height: MainLayout.listToolbarHeight)
                 Divider()
 
                 List(selection: $state.files) {
@@ -42,6 +49,7 @@ struct ChangesView: View {
                             Task { await repo.setStaged([file], file.staging != .all) }
                         }
                         .copiedConfirmation(copies[file.id] ?? 0)
+                        .panelListRow(isSelected: state.files.contains(file.id))
                         .tag(file.id)
                     }
                 }
@@ -77,6 +85,16 @@ struct ChangesView: View {
             Divider()
             CommitBox(repo: repo)
         }
+        // The first changed file is shown when none is picked (or the picked ones are gone, committed or
+        // discarded), so the diff beside the list isn't an empty pane while there are changes to show.
+        .onChange(of: files.map(\.id), initial: true) { _, ids in
+            let kept = state.files.intersection(ids)
+            if kept.isEmpty, let first = ids.first {
+                state.files = [first]
+            } else if kept != state.files {
+                state.files = kept
+            }
+        }
         .confirmationDialog(
             pendingDiscard.count == 1 ? "Discard changes to \(pendingDiscard[0].fileName)?" : "Discard changes to \(pendingDiscard.count) files?",
             isPresented: Binding(get: { !pendingDiscard.isEmpty }, set: { if !$0 { pendingDiscard = [] } })
@@ -92,6 +110,11 @@ struct ChangesView: View {
     }
 
     private var selectedFiles: [FileChange] { files.filter { state.files.contains($0.id) } }
+
+    /// "2 of 5 staged". What a commit then takes, all of them when none is staged, the commit button says.
+    private var stagedSummary: String {
+        "\(files.filter { $0.staging != .none }.count) of \(files.count) staged"
+    }
 
     private var overallStaging: FileChange.Staging {
         let staged = files.map(\.staging)
@@ -316,11 +339,6 @@ private struct CommitBox: View {
                 .claudeWrites(isEmpty: draft.summary.isEmpty, isWriting: draft.isWriting,
                               enabled: repo.status?.files.isEmpty == false, action: draft.write)
                 .panelField()
-            if repo.needsAgentLogin {
-                AgentLoginNotice(message: "\(Agent.current.shortName) needs you to log in again.",
-                                 dismiss: { repo.needsAgentLogin = false },
-                                 done: { repo.needsAgentLogin = false; draft.write() })
-            }
             // A native multi-line field, the same look as the summary above it, growing with the text up
             // to a limit; it replaced a TextEditor with a drawn border and a placeholder laid over it.
             // In a multi-line TextField ⌥↩ makes a new line (Return ends editing).
@@ -354,7 +372,9 @@ private struct CommitBox: View {
 struct ChangesDetail: View {
     @ObservedObject var repo: Repository
     @EnvironmentObject private var state: ViewState
-    @State private var diff: FileDiff?
+    /// The diff and the file it's of. Shown only beside that file: the previous file's diff stood under
+    /// the new file's name until git answered.
+    @State private var diff: (file: String, diff: FileDiff)?
 
     private var selected: FileChange? {
         guard state.files.count == 1, let id = state.files.first else { return nil }
@@ -372,22 +392,23 @@ struct ChangesDetail: View {
                         .truncationMode(.head)
                         .textSelection(.enabled)
                     Spacer()
-                    IconButton(systemName: "chevron.left.forwardslash.chevron.right", help: "Open in editor") {
-                        EditorMenu.show(for: repo.absolutePath(file.path))
+                    // A menu, so the panel's icon menu with its chevron (`PanelMenu`).
+                    PanelMenu("chevron.left.forwardslash.chevron.right", help: "Open in") {
+                        OpenInMenuItems(path: repo.absolutePath(file.path), isFile: true)
                     }
                     IconButton(systemName: "folder", help: "Show in Finder") { repo.reveal(file.path) }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 36)
+                .padding(.horizontal, MainLayout.paneInset)
+                .frame(height: MainLayout.paneHeaderHeight)
                 Divider()
-                DiffView(diff: diff)
+                DiffView(diff: diff?.file == file.id ? diff?.diff : nil)
             }
             // Reload when the file is changed on disk, too.
             .task(id: "\(file.id)|\(repo.revision)") {
                 let new = await repo.diff(for: file)
                 // A slow diff of the previously selected file mustn't replace the one now selected.
                 guard !Task.isCancelled, selected?.id == file.id else { return }
-                diff = new
+                diff = (file.id, new)
             }
         } else {
             NoSelection(repo: repo, count: state.files.count)
@@ -410,9 +431,7 @@ private struct NoSelection: View {
                 // One button for the first editor and a menu for the rest, rather than a button per app.
                 if let first = Editor.installed.first(where: { $0.name != "Finder" }) {
                     Menu("Open in \(first.name)") {
-                        ForEach(Editor.installed) { editor in
-                            AppMenuButton("Open in \(editor.name)", icon: editor.menuIcon) { editor.open(repo.path) }
-                        }
+                        OpenInMenuItems(path: repo.path)
                     } primaryAction: {
                         first.open(repo.path)
                     }

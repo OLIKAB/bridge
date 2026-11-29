@@ -6,7 +6,12 @@ struct NotesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Notes").font(.headline).padding(.horizontal, 12).padding(.vertical, 10)
+            // As tall as the other panes' top lines (`MainLayout.paneHeaderHeight`), so the line under it
+            // continues the one under the file's name beside it.
+            Text("Notes").font(.headline)
+                .padding(.horizontal, MainLayout.paneInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: MainLayout.paneHeaderHeight)
             Divider()
             TextEditor(text: $repo.notes)
                 .font(.body)

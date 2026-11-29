@@ -7,10 +7,8 @@ import SwiftUI
 struct StartCommandEditor: View {
     @FocusState private var commandFocused: Bool
     @ObservedObject var repo: Repository
-    /// A page of the menu bar panel (`PanelPage.startCommand`): its header has the title and the way back,
-    /// so the form leaves out Cancel, says which repository it's for, and fills the panel's width.
-    /// The main window still shows it as a popover.
-    var isPage = false
+    /// A page (`PanelPage.startCommand`): its header has the title, which names the repository, and the
+    /// way back, so the form has no Cancel of its own and fills the width.
     let dismiss: () -> Void
     @State private var command = ""
     /// The command that was suggested as interactive (`runsInTerminal`).
@@ -73,9 +71,6 @@ struct StartCommandEditor: View {
                     }
                 }
                 Spacer()
-                if !isPage {
-                    Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction)
-                }
                 Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
                     .prominentButton()
@@ -83,8 +78,7 @@ struct StartCommandEditor: View {
             }
         }
         .padding(12)
-        .frame(width: isPage ? nil : 340)
-        .frame(maxWidth: isPage ? .infinity : nil, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onDisappear { finding?.cancel() }
         .focusesWhenShown { commandFocused = true }
         .task {

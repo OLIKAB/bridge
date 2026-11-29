@@ -18,11 +18,6 @@ struct MenuPanel: View {
         get { PanelNotice.shared.message }
         nonmutating set { PanelNotice.shared.message = newValue }
     }
-    private var noticeBinding: Binding<String?> {
-        Binding(get: { PanelNotice.shared.message }, set: { PanelNotice.shared.message = $0 })
-    }
-    @State private var showNewProject = false
-    @State private var showClone = false
     /// A form shown in place of the list, like a page of Control Center, rather than a popover over the
     /// panel. Kept while the panel closes (choosing a folder closes it), so nothing typed is lost.
     @State private var page: PanelPage?
@@ -48,31 +43,14 @@ struct MenuPanel: View {
         PageStack(showsPage: page != nil, showsBoth: pushes > 0) {
             listPage
                 .offset(x: page == nil ? 0 : -Self.width)
+                // Menus and rows open their pages here (the main window opens them in a sheet).
+                .environment(\.openPage, OpenPageAction { openPage($0) })
             if let page {
                 VStack(alignment: .leading, spacing: 0) {
                     PanelPageHeader(title: page.title, back: closePage)
                     PanelDivider()
-                    switch page {
-                    case .newProject: NewProjectForm(store: store, isPage: true, dismiss: closePage)
-                    case .clone: CloneRepositoryForm(store: store, isPage: true, dismiss: closePage)
-                    case .importRepos:
-                        ImportRepositoriesForm(store: store, isPage: true) { result in
-                            closePage()
-                            if let result { notice = result }
-                        }
-                    case .cleanUp:
-                        CleanUpRepositoriesForm(store: store, isPage: true) { failure in
-                            closePage()
-                            if let failure { notice = failure }
-                        }
-                    case .settings: SettingsPage(store: store, done: closePage)
-                    // On to finding repositories in place: back to an empty list first was one more click.
-                    case .setup: SettingsPage(store: store, isFirstRun: true) { self.page = .importRepos }
-                    case .startCommand(let path):
-                        if let repo = store.repos.first(where: { $0.path == path }) {
-                            StartCommandEditor(repo: repo, isPage: true, dismiss: closePage)
-                        }
-                    }
+                    // The same pages as the main window's sheets.
+                    PanelPageContent(page: page, store: store, close: closePage, go: { self.page = $0 })
                 }
                 .transition(.move(edge: .trailing))
                 .id(page)
@@ -221,9 +199,8 @@ struct MenuPanel: View {
                         ProgressView().controlSize(.small).frame(width: 24, height: 22)
                     }
                     // Before settings, so settings lines up with the Servers tab's, which has no +.
-                    AddRepositoryMenu(store: store, notice: noticeBinding, showNewProject: $showNewProject, showClone: $showClone,
-                                      openPage: openPage)
-                    SettingsMenu(store: store) { openPage(.settings) }
+                    AddRepositoryMenu(store: store)
+                    SettingsMenu(store: store)
                         .padding(.leading, 4)
                 }
             }
@@ -284,37 +261,14 @@ struct MenuPanel: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    // Finding what's already on this Mac and on GitHub first: someone new to Bridge
-                    // nearly always has repositories already.
-                    HStack {
-                        Button("Find repositories…") { openPage(.importRepos) }
-                            .prominentButton()
-                        Button("New project…") { openPage(.newProject) }
-                    }
-                    HStack {
-                        Button("Clone…") { openPage(.clone) }
-                        Button("Add repository…") { Task { notice = await store.addWithPanel() } }
-                    }
-                    .buttonStyle(.link)
-                    .font(.callout)
+                    NoRepositoriesActions(find: { openPage(.importRepos) }, newProject: { openPage(.newProject) },
+                                          clone: { openPage(.clone) }, add: { Task { notice = await store.addWithPanel() } })
                 }
                 .frame(maxWidth: .infinity)
                 .padding(24)
             } else {
                 if store.visibleRepos.isEmpty {
-                    // With a way back, rather than leaving the filters to be found in the sort menu.
-                    VStack(spacing: 8) {
-                        Text("No repositories match the filters")
-                            .foregroundStyle(.secondary)
-                        Button("Show all") {
-                            store.favoritesOnly = false
-                            store.hideUncolored = false
-                            store.hideInactive = false
-                        }
-                        .controlSize(.small)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(24)
+                    NoMatchingRepos(store: store)
                 }
                 MenuPanelList(maxHeight: 560) {
                     // Inside the scroll view, so a row picked with the arrow keys can be scrolled to.
@@ -425,20 +379,8 @@ struct MenuPanel: View {
         }
     }
 
-    /// A dropped folder that is (in) a repository adds that repository; any other folder is searched
-    /// for repositories, like Find in folder. A dropped file adds the repository it's in.
     private func addDropped(_ urls: [URL]) {
-        Task {
-            var misses: [String] = []
-            for url in urls where url.isFileURL {
-                let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                let folder = isFolder ? url.path : url.deletingLastPathComponent().path
-                if await store.add(folder) == nil { continue }
-                if isFolder, await store.scan(folder) > 0 { continue }
-                misses.append(url.lastPathComponent)
-            }
-            notice = misses.isEmpty ? nil : "No git repository in \(misses.joined(separator: ", "))"
-        }
+        Task { notice = await store.addDropped(urls) }
     }
 
     private var rowOptions: RepoRowOptions {
@@ -643,11 +585,6 @@ private struct RepoRow: View {
         }
     }
 
-    /// The start command editor, as a page of the panel (`PanelPage.startCommand`).
-    private func editStart() {
-        PanelState.shared.open(.startCommand(path: repo.path))
-    }
-
     /// Hovered, open, or with a popover open: shows the buttons, the star and the highlight. With a
     /// popover open the row stays as it is under the pointer, so nothing moves while it points at it.
     private var isActive: Bool { hovering || isExpanded || popover != nil }
@@ -656,7 +593,7 @@ private struct RepoRow: View {
         VStack(alignment: .leading, spacing: 6) {
             RepoRowLine(repo: repo, store: store, options: options, sessions: sessions, isStartingSession: isStartingSession,
                         isActive: isActive, atLeadingEdge: atLeadingEdge, popover: $popover, isExpanded: isExpanded,
-                        editStart: editStart, prompt: { store.pendingClaudePrompt })
+                        prompt: { store.pendingClaudePrompt })
             // Anchored to the whole top line, which is as wide whatever its right side shows, so a
             // popover doesn't shift when the buttons take the badges' place. Here rather than on the
             // strip below, so they can open from the context menu before that strip exists.
@@ -671,27 +608,7 @@ private struct RepoRow: View {
             }
 
             // Shown open or not: a failed command needs reading.
-            if let error = repo.error {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                    Text(verbatim: error)
-                        .lineLimit(4)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                    IconButton(systemName: "xmark", help: "Dismiss") { repo.error = nil }
-                }
-                .font(.caption)
-                .revealsGently(when: repo.errorJustShown)
-            }
-            if let prompt = repo.untrustedPrompt {
-                UntrustedFolderNotice(repo: repo, prompt: prompt)
-            }
-            // Not when the panel's top already asks to log in, which fixes this row too.
-            if repo.needsAgentLogin && AgentStatus.shared.shownProblem != .loggedOut {
-                AgentLoginNotice(message: "\(AgentStatus.shared.info.name) needs you to log in again.",
-                                 dismiss: { repo.needsAgentLogin = false },
-                                 done: { repo.needsAgentLogin = false; draft.write() })
-            }
+            RepoNotices(repo: repo)
 
             // Quick commit, in the open row when something has changed. Return commits and pushes, ⌥ only commits.
             if isExpanded && showsCommit {
@@ -748,7 +665,7 @@ private struct RepoRow: View {
             if open && repo.hasChanges { DispatchQueue.main.async { commitFocused = true } }
         }
         .contextMenu {
-            RepoContextMenu(repo: repo, store: store, agent: options.agent, popover: $popover, editStart: editStart) {
+            RepoContextMenu(repo: repo, store: store, agent: options.agent, popover: $popover) {
                 Pasteboard.copy(repo.path)
                 copied += 1
             }
@@ -973,10 +890,13 @@ enum ComposerPlaceholder {
 /// in `/`, and a send button that opens the agent in `/`. All native controls, so they look like the
 /// system's. Without an agent installed only the terminal's part is left, and an agent that can't start
 /// with a prompt has no prompt field (its send button just opens it in /).
-private struct ClaudeComposer: View {
+struct ClaudeComposer: View {
     @ObservedObject var store: RepoStore
     @ObservedObject private var agent = AgentStatus.shared
     var isFocused: FocusState<Bool>.Binding
+    /// Where the agent, the terminal and the suggestions go: the main window's repository. nil in the
+    /// panel, which sends to / and suggests for the row picked below.
+    var folder: String? = nil
     /// ↑/↓ in the field pick a row below (the field has focus whenever the panel opens, so this is
     /// where the keyboard is); Return acts on the picked row, or opens the agent in / without one.
     var moveSelection: (Int) -> Void = { _ in }
@@ -985,12 +905,25 @@ private struct ClaudeComposer: View {
     /// Esc, stepping back one thing at a time: the prompt, the pick, the open row, then the panel.
     var escape: () -> Void = {}
 
+    init(store: RepoStore, isFocused: FocusState<Bool>.Binding, folder: String? = nil, moveSelection: @escaping (Int) -> Void = { _ in },
+         submitSelection: @escaping () -> Bool = { false }, escape: @escaping () -> Void = {}) {
+        self.store = store
+        self.isFocused = isFocused
+        self.folder = folder
+        self.moveSelection = moveSelection
+        self.submitSelection = submitSelection
+        self.escape = escape
+    }
+
     private var withChrome: Bool { store.agentWithBrowser && agent.info.can(.browser) }
 
     /// The row picked with ↑/↓, or else the open one: the repository the suggestions are about.
     /// Observed here rather than by the list (see `ExpandedRepo.Row`).
     @ObservedObject private var expansion = ExpandedRepo.shared
-    private var selectedRepo: String? { expansion.selected ?? expansion.path }
+    private var selectedRepo: String? { folder ?? expansion.selected ?? expansion.path }
+    private var target: String { folder ?? "/" }
+    /// "/" or the repository's folder name, for the buttons' tooltips.
+    private var targetName: String { folder.map { ($0 as NSString).lastPathComponent } ?? "/" }
 
     /// Which of `ComposerPlaceholder.all` the empty field shows.
     @State private var placeholderIndex = Int.random(in: 0..<ComposerPlaceholder.all.count)
@@ -1079,11 +1012,16 @@ private struct ClaudeComposer: View {
             PanelToggleBar(toggleItems)
                 .controlSize(.regular)
                 .fixedSize()
+            // In the window, where this line is a repository's: "Open in" with the terminal beside it,
+            // both about where to take the repository next.
+            if let folder {
+                OpenInMenu(path: folder)
+            }
             // Field, switches, terminal and send all at the regular size, as tall as one another.
-            Button { DevWorkspace.openTerminal("/") } label: { Image(systemName: "terminal") }
+            Button { DevWorkspace.openTerminal(target) } label: { Image(systemName: "terminal") }
                 .fieldRowButton()
-                .panelTooltip("Open \(agent.terminalName) in /")
-                .accessibilityLabel("Open \(agent.terminalName) in /")
+                .panelTooltip("Open \(agent.terminalName) in \(targetName)")
+                .accessibilityLabel("Open \(agent.terminalName) in \(targetName)")
             if agent.info.isInstalled {
                 sendButton
             }
@@ -1115,7 +1053,7 @@ private struct ClaudeComposer: View {
 
     /// Prominent in the agent's color once there's a prompt to send, like the agent buttons in the rows.
     private var sendButton: some View {
-        let help = agentHelp(agent: agent.info.name, terminal: agent.agentPlaceName, in: "/", prompt: store.pendingClaudePrompt, chrome: withChrome)
+        let help = agentHelp(agent: agent.info.name, terminal: agent.agentPlaceName, in: targetName, prompt: store.pendingClaudePrompt, chrome: withChrome)
         return Button(action: send) { Image(systemName: "arrow.up").fontWeight(.semibold) }
             .fieldRowButton(prominent: store.pendingClaudePrompt != nil, tint: Agent.current.tint)
             .panelTooltip(help)
@@ -1123,12 +1061,12 @@ private struct ClaudeComposer: View {
     }
 
     private func send() {
-        DevWorkspace.openAgentInTerminal("/", prompt: store.pendingClaudePrompt)
+        DevWorkspace.openAgentInTerminal(target, prompt: store.pendingClaudePrompt)
     }
 }
 
 /// Notes and pinned skills under a repository's name; a skill opens the agent in a terminal running it.
-private struct ShortcutStrip: View {
+struct ShortcutStrip: View {
     @ObservedObject var repo: Repository
     let options: RepoRowOptions
     @Binding var popover: RepoPopover?
@@ -1306,65 +1244,26 @@ struct SkillPicker: View {
     }
 }
 
-/// New projects and adding repositories, behind the + button; in the panel and the main window.
-/// The forms for a new project and cloning open as a page of the menu bar panel (`openPage`), and as
-/// popovers from this button in the main window. Everything that brings in a repository, next to the tabs where the list is, rather than among the settings.
+/// New projects and adding repositories, behind the + button; in the panel and the main window. The
+/// forms open as pages (`openPage`): in place of the panel's list, in a sheet over the window.
+/// Everything that brings in a repository, next to the tabs where the list is, rather than among the settings.
 struct AddRepositoryMenu: View {
     @ObservedObject var store: RepoStore
-    @Binding var notice: String?
-    @Binding var showNewProject: Bool
-    @Binding var showClone: Bool
-    /// In the menu bar panel: the forms open as a page of the panel instead of a popover over it.
-    var openPage: ((PanelPage) -> Void)?
-    /// The main window's Find repositories popover; the panel opens it as a page.
-    @State private var showImport = false
-    /// The main window's Clean up repositories popover; the panel opens it as a page.
-    @State private var showCleanUp = false
+    @Environment(\.openPage) private var openPage
 
     var body: some View {
         PanelMenu("plus", help: "New project, clone, add or clean up repositories") {
-            Button("New project…", systemImage: "sparkles") {
-                if let openPage { openPage(.newProject) } else { showNewProject = true }
-            }
-            Button("Clone repository…", systemImage: "square.and.arrow.down") {
-                if let openPage { openPage(.clone) } else { showClone = true }
-            }
+            Button("New project…", systemImage: "sparkles") { openPage(.newProject) }
+            Button("Clone repository…", systemImage: "square.and.arrow.down") { openPage(.clone) }
             Divider()
-            Button("Find repositories…", systemImage: "magnifyingglass") {
-                if let openPage { openPage(.importRepos) } else { showImport = true }
+            Button("Find repositories…", systemImage: "magnifyingglass") { openPage(.importRepos) }
+            Button("Add repository…", systemImage: "folder.badge.plus") {
+                Task { PanelNotice.shared.message = await store.addWithPanel() }
             }
-            Button("Add repository…", systemImage: "folder.badge.plus") { Task { notice = await store.addWithPanel() } }
             // Beside finding them, as its counterpart: in and out in batches from the same menu.
             if !store.repos.isEmpty {
                 Divider()
-                Button("Clean up repositories…", systemImage: "minus.circle") {
-                    if let openPage { openPage(.cleanUp) } else { showCleanUp = true }
-                }
-            }
-        }
-        .panelPopover(isPresented: $showNewProject, arrowEdge: .bottom) {
-            NewProjectForm(store: store) { showNewProject = false }
-        }
-        // Their own views to anchor to: two popovers on one view don't both open reliably.
-        .background {
-            Color.clear.panelPopover(isPresented: $showClone, arrowEdge: .bottom) {
-                CloneRepositoryForm(store: store) { showClone = false }
-            }
-        }
-        .overlay {
-            Color.clear.allowsHitTesting(false).panelPopover(isPresented: $showImport, arrowEdge: .bottom) {
-                ImportRepositoriesForm(store: store) { result in
-                    showImport = false
-                    if let result { notice = result }
-                }
-            }
-        }
-        .background {
-            Color.clear.allowsHitTesting(false).panelPopover(isPresented: $showCleanUp, arrowEdge: .bottom) {
-                CleanUpRepositoriesForm(store: store) { failure in
-                    showCleanUp = false
-                    if let failure { notice = failure }
-                }
+                Button("Clean up repositories…", systemImage: "minus.circle") { openPage(.cleanUp) }
             }
         }
     }
@@ -1379,8 +1278,8 @@ struct AddRepositoryMenu: View {
 /// mark for options of what's in view (Finder, Mail), which are expected to follow the view.
 struct SettingsMenu: View {
     @ObservedObject var store: RepoStore
-    /// Opens the settings page (`PanelPage.settings`) in the panel.
-    let openSettings: () -> Void
+    /// Opens the settings page: in the panel, or in a sheet over the window.
+    @Environment(\.openPage) private var openPage
     @ObservedObject private var groups = RepoGroups.shared
 
     var body: some View {
@@ -1411,7 +1310,7 @@ struct SettingsMenu: View {
                 Toggle("Show in groups", isOn: $groups.showsGroups)
                 Divider()
             }
-            Button("Settings…", action: openSettings)
+            Button("Settings…") { openPage(.settings) }
                 .keyboardShortcut(",", modifiers: .command)
             Button("Quit Bridge") { NSApp.terminate(nil) }
         } icon: {
@@ -1424,21 +1323,19 @@ struct SettingsMenu: View {
 struct ServerControls: View {
     @ObservedObject var repo: Repository
     @ObservedObject var server: DevServer
-    @State private var showEditor = false
-    /// Opens the start command editor somewhere else than in a popover on these buttons: in the panel it's a
-    /// page (`PanelPage.startCommand`). The buttons there fade out under a popover once the pointer moves
-    /// into it, and a popover over a fading view draws its fields black. The main window keeps the popover.
-    let editStart: (() -> Void)?
+    /// The start command editor is a page (`PanelPage.startCommand`): in the panel, or a sheet over the
+    /// window. Not a popover on these buttons: they fade out under it once the pointer moves into it, and
+    /// a popover over a fading view draws its fields black.
+    @Environment(\.openPage) private var openPage
 
     /// The favorite star isn't here: in the panel it sits by the repository's name.
-    init(repo: Repository, editStart: (() -> Void)? = nil) {
+    init(repo: Repository) {
         self.repo = repo
         server = repo.server
-        self.editStart = editStart
     }
 
     private func openEditor() {
-        if let editStart { editStart() } else { showEditor = true }
+        openPage(.startCommand(path: repo.path))
     }
 
     var body: some View {
@@ -1450,9 +1347,6 @@ struct ServerControls: View {
         } else {
             IconButton(systemName: "play.fill", help: "No web app found. Choose a start command or script…", action: openEditor)
                 .opacity(0.45)
-                .panelPopover(isPresented: $showEditor, arrowEdge: .bottom) {
-                    StartCommandEditor(repo: repo) { showEditor = false }
-                }
         }
     }
 
@@ -1507,9 +1401,6 @@ struct ServerControls: View {
                     }
                     Button("Start command…", action: openEditor)
                 }
-            }
-            .panelPopover(isPresented: $showEditor, arrowEdge: .bottom) {
-                StartCommandEditor(repo: repo) { showEditor = false }
             }
     }
 

@@ -18,6 +18,18 @@ enum MainLayout {
     /// what's below starts where the title bar ends. A 52 pt bar under the regular toolbar's 66 pt title
     /// bar left the panes below overlapping it, and each pane then took the overlap as extra inset.
     static let barHeight: CGFloat = 40
+    /// The top line of each pane under the bars (Changes/History, the file over the diff, Notes): one
+    /// height, so the lines under them run straight across the window. Each sized itself before, and
+    /// the line under the tab switch sat 8 pt below the one under the file's name beside it.
+    static let paneHeaderHeight: CGFloat = 44
+    /// The line under that in the list (stage all, search commits): as tall in both tabs, so the line
+    /// under it stays put when switching.
+    static let listToolbarHeight: CGFloat = 40
+    /// How far a pane's own content (headers, fields, the commit box) sits from its edges.
+    static let paneInset: CGFloat = 12
+    /// Where a window list's row content starts (`panelListRow`: a 6 pt inset and 8 pt padding), for
+    /// anything above the rows that should line up with them.
+    static let rowContentInset: CGFloat = 14
 
     /// The narrowest each shown pane may be in a window `width` wide. The window's own minimum keeps it
     /// wide enough when the user resizes it, but a resize from outside (System Events, window managers,
@@ -72,14 +84,17 @@ extension EnvironmentValues {
 /// changes or history on the left, and the diff on the right.
 struct MainView: View {
     @ObservedObject var store: RepoStore
-    @State private var notice: String?
-    @State private var showImport = false
+    /// The page shown in a sheet over the window: the panel's pages, from every menu and row in it.
+    @State private var page: PanelPage?
     @AppStorage("showNotes") private var showNotes = false
     /// The sidebar as the user last chose with its button, or nil to follow the window's width
     /// (shown when there's room). Crossing that width hands it back to the automatic choice, like Mail.
     @State private var sidebarChoice: Bool?
     @State private var isNarrow = false
     @State private var windowWidth: CGFloat = 1400
+    /// The Changes/History list's width as the split view has it now, so the top bar's first divider
+    /// lines up with the split view's (`TopBar`).
+    @State private var listWidth: CGFloat?
 
     private var notesWidth: CGFloat { showNotes && store.selected != nil ? MainLayout.notes : 0 }
     private var widths: MainLayout.Widths {
@@ -134,6 +149,9 @@ struct MainView: View {
                 .opacity(0)
                 .accessibilityHidden(true)
         }
+        // The panel's pages (New project, Clone, Find, Clean up, Settings, Start command) in a sheet, from
+        // anything in the window that opens one (`openPage`).
+        .windowPages($page, store: store)
     }
 
     private var split: some View {
@@ -147,20 +165,25 @@ struct MainView: View {
             }
             VStack(spacing: 0) {
                 if let repo = store.selected {
-                    TopBar(repo: repo, showsSidebar: Binding(get: { showsSidebar }, set: { sidebarChoice = $0 }))
+                    // The panel's order: the prompt first, in the title bar's row with the traffic lights
+                    // (as Safari's address field), then the repository's own line, by the changes it's about.
+                    PromptBar(store: store, repo: repo, showsSidebar: Binding(get: { showsSidebar }, set: { sidebarChoice = $0 }))
+                    Divider()
+                    TopBar(repo: repo, branchWidth: repo.isMissing ? nil : listWidth)
                     Divider()
                     if repo.isMissing {
                         Placeholder(title: "Can't find \(repo.name)", detail: "\(repo.path) has been moved or deleted.", systemImage: "questionmark.folder") {
                             HStack {
-                                Button("Locate…") { Task { notice = await store.locateWithPanel(repo) } }
+                                Button("Locate…") { Task { repo.error = await store.locateWithPanel(repo) } }
                                 Button("Remove from Bridge") { store.remove(repo) }
                             }
-                            if let notice {
-                                Text(notice).font(.caption).foregroundStyle(.secondary).padding(.top, 4)
-                            }
+                            RepoNotices(repo: repo).padding(.top, 4).frame(maxWidth: 420)
                         }
                     } else {
-                        RepoView(repo: repo, widths: widths)
+                        // What the panel's open row has beside its commit field: what needs dealing
+                        // with, pinned skills and notes, background sessions.
+                        RepoActivity(store: store, repo: repo)
+                        RepoView(repo: repo, widths: widths, listWidth: $listWidth)
                             // A new split view when notes come or go, for the same reason as the sidebar's below.
                             .id("\(repo.path)|\(widths.notes != nil)")
                     }
@@ -168,20 +191,10 @@ struct MainView: View {
                     // Says where Bridge lives: this window is what someone sees first when the menu bar
                     // item is hidden (behind the notch), and it never pointed at the menu bar.
                     Placeholder(title: "No repositories yet", detail: MenuBarHint.text, systemImage: "folder.badge.plus") {
-                        HStack {
-                            Button("Find repositories…") { showImport = true }
-                                .prominentButton()
-                                .panelPopover(isPresented: $showImport, arrowEdge: .bottom) {
-                                    ImportRepositoriesForm(store: store) { result in
-                                        showImport = false
-                                        notice = result
-                                    }
-                                }
-                            Button("Add repository…") { Task { notice = await store.addWithPanel() } }
-                        }
-                        if let notice {
-                            Text(notice).font(.caption).foregroundStyle(.secondary).padding(.top, 4)
-                        }
+                        // The panel's first steps; what they come to is said in the sidebar's status line.
+                        NoRepositoriesActions(find: { page = .importRepos }, newProject: { page = .newProject },
+                                              clone: { page = .clone },
+                                              add: { Task { PanelNotice.shared.message = await store.addWithPanel() } })
                         SetupChecklist().padding(.top, 20)
                     }
                 }
@@ -222,18 +235,18 @@ struct Placeholder<Actions: View>: View {
 
 // MARK: - Top bar
 
-private struct TopBar: View {
+/// The title bar's row: the sidebar switch and the panel's prompt line (`ClaudeComposer`), sending to
+/// this repository, with how the agent opens, "Open in", the terminal and send. Exactly the title bar's
+/// height (`MainLayout.barHeight`), so it shares the row with the traffic lights.
+private struct PromptBar: View {
+    /// Not observed here; the prompt line observes it for its text.
+    let store: RepoStore
     @ObservedObject var repo: Repository
     @Binding var showsSidebar: Bool
-    @State private var showBranches = false
-    /// The background session form, from the agent button.
-    @State private var popover: RepoPopover?
-    @AppStorage("showNotes") private var showNotes = false
-    @AppStorage(DevWorkspace.agentBrowserKey) private var agentWithBrowser = false
-    @ObservedObject private var agent = AgentStatus.shared
+    @FocusState private var promptFocused: Bool
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 10) {
             // Shows or hides a pane: a switch, the panel's (`PanelToggleBar`), as every on/off is.
             PanelToggleBar([PanelToggleItem(systemImage: "sidebar.left", name: "Repositories\n⌃⌘S", isOn: $showsSidebar)])
                 .controlSize(.regular)
@@ -246,13 +259,53 @@ private struct TopBar: View {
                         .opacity(0)
                         .accessibilityHidden(true)
                 }
-            // Clear of the traffic lights, with the gap Finder leaves before its own sidebar button.
-            // Without the sidebar the window's traffic lights sit on this bar.
-            .padding(.leading, showsSidebar ? 10 : 86)
-            .padding(.trailing, 4)
-            Divider()
+                // Clear of the traffic lights, with the gap Finder leaves before its own sidebar button.
+                // Without the sidebar the window's traffic lights sit on this bar.
+                .padding(.leading, showsSidebar ? 0 : 76)
+            if repo.isMissing {
+                Spacer()
+            } else {
+                // ↑/↓ pick the repository above or below in the sidebar, as they pick a row in the panel.
+                ClaudeComposer(store: store, isFocused: $promptFocused, folder: repo.path, moveSelection: moveSelection,
+                               escape: { store.claudePrompt = "" })
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: MainLayout.barHeight)
+        .background(.bar)
+    }
+
+    /// The repositories as the sidebar shows them, skipping folded groups.
+    private func moveSelection(_ step: Int) {
+        let groups = RepoGroups.shared
+        let order = groups.sections(store.visibleRepos) { groups.group(ofRepo: $0.path) }
+            .filter { $0.isOnly || !groups.isCollapsed($0.name, in: .repos) }
+            .flatMap(\.items)
+            .map(\.path)
+        guard let index = order.firstIndex(of: repo.path) else { return }
+        let next = order[min(max(index + step, 0), order.count - 1)]
+        if next != repo.path { store.selectedPath = next }
+    }
+}
+
+/// The repository's own line, under the prompt: branch, sync and pull request, then the notes switch
+/// and what's done with the repository (its app, the agent, its page on the host).
+private struct TopBar: View {
+    @ObservedObject var repo: Repository
+    /// The list's width below, which the branch button takes, so the line after it continues the split
+    /// view's divider, as in GitHub Desktop. A button that sized itself ended 10–20 pt off that line.
+    var branchWidth: CGFloat?
+    @State private var showBranches = false
+    /// The background session form, from the agent button.
+    @State private var popover: RepoPopover?
+    @AppStorage("showNotes") private var showNotes = false
+    @AppStorage(DevWorkspace.agentBrowserKey) private var agentWithBrowser = false
+    @ObservedObject private var agent = AgentStatus.shared
+
+    var body: some View {
+        HStack(spacing: 0) {
             // ⌘B like GitHub Desktop's branch list.
-            BarButton(icon: "arrow.triangle.branch", spokenCaption: "Current branch", title: repo.currentBranch) { showBranches.toggle() }
+            BarButton(icon: "arrow.triangle.branch", spokenCaption: "Current branch", title: repo.currentBranch, width: branchWidth) { showBranches.toggle() }
                 .keyboardShortcut("b", modifiers: .command)
                 .panelPopover(isPresented: $showBranches, arrowEdge: .bottom) {
                     BranchPicker(repo: repo) { showBranches = false }
@@ -273,9 +326,7 @@ private struct TopBar: View {
                     .controlSize(.regular)
                     .fixedSize()
                 ServerControls(repo: repo)
-                IconButton(systemName: "chevron.left.forwardslash.chevron.right", help: "Open in editor") {
-                    EditorMenu.show(for: repo.path)
-                }
+                // "Open in" is on the prompt line below, beside the terminal (`ClaudeComposer`).
                 if agent.info.isInstalled {
                     // The panel rows' button, ⌥-click for a background session included.
                     AgentButton(repo: repo, options: RepoRowOptions(
@@ -305,24 +356,50 @@ private struct TopBar: View {
         }
         .frame(height: MainLayout.barHeight)
         .background(.bar)
-        .alert("Git", isPresented: Binding(get: { repo.error != nil }, set: { if !$0 { repo.error = nil } })) {
-            Button("OK") { repo.error = nil }
-        } message: {
-            Text(verbatim: repo.error ?? "")
-        }
+        // A failed git command is said under the bar (`RepoActivity`, `RepoNotices`), as in the panel's
+        // row, rather than in an alert that stopped everything until dismissed.
     }
 
-    /// Chrome for the agent, as in the panel's prompt line, and the notes pane.
+    /// The notes pane. How the agent opens (Chrome, the terminal's switches) is with the prompt above,
+    /// as in the panel.
     private var toggleItems: [PanelToggleItem] {
         var items: [PanelToggleItem] = []
-        if agent.info.can(.browser) {
-            let name = "Start \(agent.info.name) with Chrome"
-            // Chrome's logo in color while on, grey while off, like the symbols beside it.
-            let image = Logo.chrome.map { agentWithBrowser ? $0 : $0.grayscale } ?? NSImage(systemSymbolName: "globe", accessibilityDescription: name) ?? NSImage()
-            items.append(PanelToggleItem(image.sized(16), name: name, isOn: $agentWithBrowser))
-        }
         items.append(PanelToggleItem(systemImage: "note.text", name: "Notes", isOn: $showNotes))
         return items
+    }
+}
+
+/// Under the repository's line, what the panel's open row has besides its commit field, from the same
+/// views: what needs dealing with (`RepoNotices`), pinned skills and notes (`ShortcutStrip`) and
+/// background sessions (`ClaudeSessionList`). Only while there's any of it, so no empty band.
+private struct RepoActivity: View {
+    /// Not observed (it changes with every repository); read for the options and the prompt.
+    let store: RepoStore
+    @ObservedObject var repo: Repository
+    @ObservedObject private var claude = BackgroundClaude.shared
+    @ObservedObject private var agent = AgentStatus.shared
+    @State private var popover: RepoPopover?
+
+    var body: some View {
+        let sessions = claude.sessions(in: repo.path)
+        let options = RepoRowOptions(store: store, agent: agent, withPrompt: true)
+        let showsStrip = (options.showsSkills && !repo.skills.isEmpty) || !repo.notes.isEmpty
+        let hasNotices = repo.error != nil || repo.untrustedPrompt != nil || repo.needsAgentLogin
+        if hasNotices || showsStrip || !sessions.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                RepoNotices(repo: repo)
+                if showsStrip {
+                    ShortcutStrip(repo: repo, options: options, popover: $popover)
+                }
+                if !sessions.isEmpty {
+                    ClaudeSessionList(sessions: sessions)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .repoPopovers($popover, repo: repo, prompt: { store.pendingClaudePrompt })
+            Divider()
+        }
     }
 }
 
@@ -337,6 +414,8 @@ private struct BarButton: View {
     var detail: String? = nil
     var isBusy = false
     var showsChevron = true
+    /// A width to take exactly (the branch button's, lined up with the list below); otherwise 140–230.
+    var width: CGFloat? = nil
     let action: () -> Void
     @State private var hovering = false
 
@@ -347,7 +426,11 @@ private struct BarButton: View {
             // trailing end out of the window. VoiceOver still reads the title.
             ViewThatFits(in: .horizontal) {
                 // Below 140 the title is down to "…", which says less than the icon alone.
-                full.frame(minWidth: 140, idealWidth: 140, maxWidth: 230, minHeight: MainLayout.barHeight, maxHeight: MainLayout.barHeight)
+                if let width {
+                    full.frame(width: width, height: MainLayout.barHeight)
+                } else {
+                    full.frame(minWidth: 140, idealWidth: 140, maxWidth: 230, minHeight: MainLayout.barHeight, maxHeight: MainLayout.barHeight)
+                }
                 glyph.frame(width: 44, height: MainLayout.barHeight)
             }
             .background(hovering ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear))
@@ -521,9 +604,8 @@ private struct SyncButton: View {
 private struct RepoSidebar: View {
     @ObservedObject var store: RepoStore
     @State private var filter = ""
-    @State private var notice: String?
-    @State private var showNewProject = false
-    @State private var showClone = false
+    @State private var dropTargeted = false
+    @Environment(\.openPage) private var openPage
     @FocusState private var filterFocused: Bool
     @ObservedObject private var groups = RepoGroups.shared
     @ObservedObject private var agent = AgentStatus.shared
@@ -542,27 +624,35 @@ private struct RepoSidebar: View {
                         Task { await store.fetchAll(quietly: false) }
                     }
                 }
-                AddRepositoryMenu(store: store, notice: $notice, showNewProject: $showNewProject, showClone: $showClone)
-                SettingsMenu(store: store) { PanelState.shared.open(.settings) }
+                // Their forms and Settings open as the panel's pages, in a sheet (`windowPages`).
+                AddRepositoryMenu(store: store)
+                SettingsMenu(store: store)
                     .padding(.leading, 4)
             }
             .padding(.horizontal, 10)
             .frame(height: MainLayout.barHeight)
+            .background {
+                // ⌘N and ⌘O as in the panel (⌘R fetches the repository shown, the window's own).
+                Group {
+                    Button("New project") { openPage(.newProject) }.keyboardShortcut("n", modifiers: .command)
+                    Button("Add repository") { Task { PanelNotice.shared.message = await store.addWithPanel() } }
+                        .keyboardShortcut("o", modifiers: .command)
+                }
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
 
+            // The panel's status line: what the last action came to, Undo after removing, updates, usage.
+            StatusLine(store: store)
+            // What's being set up, cloned or found, as at the top of the panel's list.
+            ForEach(store.settingUp, id: \.self) { path in
+                SettingUpRow(path: path) { store.stopWaiting(for: path) }
+            }
             ForEach(store.cloning, id: \.self) { path in
                 SettingUpRow(path: path, verb: "Cloning")
             }
             ImportProgressRow(showsDivider: false)
-            RemovalUndoRow(store: store, showsDivider: false)
-
-            if let notice {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .onTapGesture { self.notice = nil }
-            }
 
             TextField("Filter repositories", text: $filter)
                 .focused($filterFocused)
@@ -602,10 +692,25 @@ private struct RepoSidebar: View {
             .overlay {
                 if !filter.isEmpty && shownRepos.isEmpty {
                     ContentUnavailableView.search(text: filter)
+                } else if !store.repos.isEmpty && store.visibleRepos.isEmpty {
+                    NoMatchingRepos(store: store)
                 }
             }
         }
         .background(.bar)
+        // Folders dragged in from Finder are added, as on the panel.
+        .dropDestination(for: URL.self) { urls, _ in
+            Task { PanelNotice.shared.message = await store.addDropped(urls) }
+            return !urls.isEmpty
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                Color.clear
+                    .panelBackground(Color.accentColor.opacity(0.12))
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private var shownRepos: [Repository] {
@@ -681,22 +786,16 @@ private struct SidebarRow: View {
     var body: some View {
         RepoRowLine(repo: repo, store: store, options: options, sessions: sessions, isStartingSession: isStartingSession,
                     isActive: hovering || popover != nil, isSelected: isSelected, atLeadingEdge: atLeadingEdge,
-                    popover: $popover, buttonsCoverName: true, editStart: { popover = .startCommand })
+                    popover: $popover, buttonsCoverName: true)
             .repoPopovers($popover, repo: repo, arrowEdge: .trailing)
-            // The panel's row margins inside the row rather than the list's insets around it, so the
-            // whole row takes the hover, gaps between rows included, as in the panel: with the list's
-            // insets, only the line's content did, and the buttons came and went between rows.
-            .padding(.leading, 8)
-            .padding(.trailing, 6)
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
+            // The panel's row margins and highlight (`panelListRow`), so the whole row takes the hover,
+            // gaps between rows included, and the selection looks like the panel's picked row.
+            .panelListRow(isSelected: isSelected)
             .onHover { hovering = $0 }
             .tracksLeadingEdge($atLeadingEdge)
             .copiedConfirmation(copied, alignment: .trailing)
-            .listRowInsets(EdgeInsets())
             .contextMenu {
-                RepoContextMenu(repo: repo, store: store, agent: options.agent, popover: $popover,
-                                editStart: { popover = .startCommand }, copyPath: {
+                RepoContextMenu(repo: repo, store: store, agent: options.agent, popover: $popover, copyPath: {
                     Pasteboard.copy(repo.path)
                     copied += 1
                 }, inWindow: true) {
@@ -864,10 +963,12 @@ private struct RepoView: View {
     @ObservedObject var repo: Repository
     @ObservedObject private var state: ViewState
     let widths: MainLayout.Widths
+    @Binding var listWidth: CGFloat?
 
-    init(repo: Repository, widths: MainLayout.Widths) {
+    init(repo: Repository, widths: MainLayout.Widths, listWidth: Binding<CGFloat?>) {
         self.repo = repo
         self.widths = widths
+        _listWidth = listWidth
         state = ViewState.shared(for: repo.path)
     }
 
@@ -885,7 +986,9 @@ private struct RepoView: View {
                     tabPicker(changes: "Changes", history: "History")
                     tabPicker(changes: repo.changeCount > 0 ? "\(repo.changeCount)" : "", history: nil)
                 }
-                .padding(10)
+                .padding(.horizontal, MainLayout.paneInset)
+                .frame(maxWidth: .infinity)
+                .frame(height: MainLayout.paneHeaderHeight)
                 .background {
                     // ⌘1 and ⌘2 as in GitHub Desktop; invisible buttons carry them, as the window has no menu.
                     Group {
@@ -908,6 +1011,9 @@ private struct RepoView: View {
                 }
             }
             .frame(minWidth: widths.list, idealWidth: MainLayout.Widths.ideal(340, widths.list, widths.listMax), maxWidth: widths.listMax)
+            // For the top bar's branch button, which lines up with this pane's edge. Measured on the pane,
+            // not the content, so the split view's own size for it (dragged or squeezed) is what counts.
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
             .layoutPriority(0)
 
             Group {

@@ -168,15 +168,19 @@ final class RepoImport: ObservableObject {
 
     /// Lets the search into Documents and Desktop. macOS asks about each, which closes the panel, so
     /// it opens again on this page when the search is done.
+    /// Only when the search was started from the panel: from the main window, reopening the panel's page
+    /// opened a second Find repositories over the window's own.
+    private var startedInPanel: Bool { PanelState.shared.window?.isVisible == true }
+
     func allowProtectedFolders() {
         allowedFolders.formUnion(Self.protectedFolders)
-        reopenWhenDone = true
+        reopenWhenDone = startedInPanel
         search()
     }
 
     func setAllowed(_ folder: String, _ isAllowed: Bool) {
         if isAllowed { allowedFolders.insert(folder) } else { allowedFolders.remove(folder) }
-        reopenWhenDone = isAllowed
+        reopenWhenDone = isAllowed && startedInPanel
         search()
     }
 
@@ -569,11 +573,10 @@ final class RepoImport: ObservableObject {
 // MARK: - The page
 
 /// The search's results, to tick or untick before anything is added: a page of the menu bar panel
-/// (`PanelPage.importRepos`), and a popover in the main window. Kept to the rows and what changes
+/// (`PanelPage.importRepos`), and a sheet over the main window. Kept to the rows and what changes
 /// them; where it looks is behind the folder menu rather than spelled out above the list.
 struct ImportRepositoriesForm: View {
     @ObservedObject var store: RepoStore
-    var isPage = false
     /// Called with what was done, for the panel to show, or nil when nothing was.
     let done: (String?) -> Void
     @ObservedObject private var model = RepoImport.shared
@@ -586,9 +589,6 @@ struct ImportRepositoriesForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                if !isPage {
-                    Text("Find repositories").font(.headline)
-                }
                 HStack(spacing: 6) {
                     TextField("Filter", text: $filter)
                         .focused($filterFocused)
@@ -625,8 +625,7 @@ struct ImportRepositoriesForm: View {
             PanelDivider()
             footer.padding(12)
         }
-        .frame(width: isPage ? nil : 460)
-        .frame(maxWidth: isPage ? .infinity : nil, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             if cloneFolder.isEmpty { cloneFolder = store.newProjectFolder }
             // Fresh unless it was searched a moment ago (the panel opened again after a permission dialog).
@@ -841,9 +840,6 @@ struct ImportRepositoriesForm: View {
             PanelSwitch("Add new ones automatically", isOn: $model.addsAutomatically)
             HStack {
                 Spacer()
-                if !isPage {
-                    Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
-                }
                 Button(local == 0 && clones > 0 ? "Clone \(clones)" : "Add \(local + clones)") {
                     done(model.addSelected(cloneFolder: cloneFolder))
                 }

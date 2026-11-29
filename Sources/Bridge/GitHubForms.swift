@@ -181,8 +181,7 @@ struct CloneRepositoryForm: View {
     @FocusState private var focus: String?
 
     @ObservedObject var store: RepoStore
-    /// A page of the menu bar panel (`PanelPage`), whose header has the title and the way back.
-    var isPage = false
+    /// A page (`PanelPage`), whose header has the title and the way back.
     let dismiss: () -> Void
     /// A host's id, or "url".
     @State private var source = GitHosts.available[0].id
@@ -197,9 +196,6 @@ struct CloneRepositoryForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !isPage {
-                Text("Clone repository").font(.headline)
-            }
             PanelSegments("Clone from", selection: $source, fills: true,
                           segments: hosts.map { PanelSegment($0.name, value: $0.id) } + [PanelSegment("URL", value: Self.urlSource)])
 
@@ -242,16 +238,11 @@ struct CloneRepositoryForm: View {
             }
             HStack {
                 // What Clone does, and where to see it happen.
-                if isPage {
-                    Text("It shows at the top of the list while it's cloning.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+                Text("It shows at the top of the list while it's cloning.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
                 Spacer()
-                if !isPage {
-                    Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction)
-                }
                 Button("Clone", action: clone)
                     .keyboardShortcut(.defaultAction)
                     .prominentButton()
@@ -259,8 +250,7 @@ struct CloneRepositoryForm: View {
             }
         }
         .padding(12)
-        .frame(width: isPage ? nil : 420)
-        .frame(maxWidth: isPage ? .infinity : nil, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { folder = store.newProjectFolder }
         .focusesWhenShown { focus = host == nil ? "url" : "filter" }
         .onChange(of: source) {

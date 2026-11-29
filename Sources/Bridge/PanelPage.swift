@@ -27,6 +27,81 @@ enum PanelPage: Hashable {
     }
 }
 
+extension PanelPage: Identifiable {
+    var id: Self { self }
+}
+
+/// Opens a page wherever the view is: the menu bar panel shows it in place of its list, the main window
+/// in a sheet over itself (`openPage` in the environment). Asking the panel to open a page from the window
+/// did nothing while the window was in front, and the window's own popovers for the same forms differed.
+struct OpenPageAction {
+    let handler: @MainActor (PanelPage) -> Void
+
+    @MainActor func callAsFunction(_ page: PanelPage) { handler(page) }
+}
+
+extension EnvironmentValues {
+    @Entry var openPage = OpenPageAction { PanelState.shared.open($0) }
+}
+
+/// What each page shows, the same in the panel and in the window's sheet. `close` goes back (or closes
+/// the sheet); `go` moves on to another page (from the first-run settings to finding repositories).
+struct PanelPageContent: View {
+    let page: PanelPage
+    let store: RepoStore
+    let close: () -> Void
+    let go: (PanelPage) -> Void
+
+    var body: some View {
+        switch page {
+        case .newProject: NewProjectForm(store: store, dismiss: close)
+        case .clone: CloneRepositoryForm(store: store, dismiss: close)
+        case .importRepos:
+            ImportRepositoriesForm(store: store) { result in
+                close()
+                if let result { PanelNotice.shared.message = result }
+            }
+        case .cleanUp:
+            CleanUpRepositoriesForm(store: store) { failure in
+                close()
+                if let failure { PanelNotice.shared.message = failure }
+            }
+        case .settings: SettingsPage(store: store, done: close)
+        // On to finding repositories in place: back to an empty list first was one more click.
+        case .setup: SettingsPage(store: store, isFirstRun: true) { go(.importRepos) }
+        case .startCommand(let path):
+            if let repo = store.repos.first(where: { $0.path == path }) {
+                StartCommandEditor(repo: repo, dismiss: close)
+            }
+        }
+    }
+}
+
+extension View {
+    /// The main window's pages: each in a sheet, laid out as in the panel (`PanelPageContent`) with the
+    /// title on top and a way out where a sheet has it. Sets `openPage` for everything inside.
+    func windowPages(_ page: Binding<PanelPage?>, store: RepoStore) -> some View {
+        environment(\.openPage, OpenPageAction { page.wrappedValue = $0 })
+            .sheet(item: page) { shown in
+                VStack(spacing: 0) {
+                    HStack {
+                        Spacer()
+                        // Esc closes it too, as it backs out of a page in the panel.
+                        Button(shown == .settings ? "Done" : "Cancel") { page.wrappedValue = nil }
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .overlay { Text(shown.title).font(.headline).allowsHitTesting(false) }
+                    .padding(12)
+                    PanelDivider()
+                    PanelPageContent(page: shown, store: store, close: { page.wrappedValue = nil },
+                                     go: { page.wrappedValue = $0 })
+                }
+                .frame(width: 460)
+                .glassButtons()
+            }
+    }
+}
+
 extension View {
     /// Gives a page's field the keyboard as the page comes up, so typing starts there without a click.
     /// A moment after it appears rather than in `onAppear`: pages open from a menu (+, a row's right-click

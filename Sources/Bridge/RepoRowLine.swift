@@ -2,10 +2,10 @@ import AppKit
 import Shared
 import SwiftUI
 
-/// The forms a repository's row opens, one at a time: in the panel's list, the main window's sidebar
-/// and its top bar alike.
+/// The small forms a repository's row opens, one at a time: in the panel's list, the main window's
+/// sidebar and its top bar alike. Bigger forms are pages (`PanelPage`, `openPage`).
 enum RepoPopover: Hashable {
-    case notes, skills, background, publish, newGroup, startCommand
+    case notes, skills, background, publish, newGroup
 }
 
 extension View {
@@ -42,7 +42,6 @@ private struct RepoPopovers: ViewModifier {
         case .skills: SkillPicker(repo: repo, dismiss: dismiss)
         case .background: BackgroundClaudeForm(repo: repo, prompt: prompt(), dismiss: dismiss)
         case .publish: PublishRepositoryForm(repo: repo, dismiss: dismiss)
-        case .startCommand: StartCommandEditor(repo: repo, dismiss: dismiss)
         case .newGroup:
             GroupNameForm(title: "New group with \(repo.displayName)", action: "Create") { name in
                 RepoGroups.shared.setGroup(name, ofRepo: repo.path)
@@ -89,8 +88,6 @@ struct RepoRowLine: View {
     /// Whether the panel's row is open; nil where a row doesn't open (the window's sidebar), which then
     /// has no disclosure chevron or button for the window it's already in.
     var isExpanded: Bool? = nil
-    /// Opens the start command editor: a page of the panel, a popover in the window.
-    let editStart: () -> Void
     /// The prompt typed in the panel, read when the agent button is clicked.
     var prompt: () -> String? = { nil }
     /// The buttons lie over the name's end when they show, rather than keeping their room beside it
@@ -101,7 +98,7 @@ struct RepoRowLine: View {
 
     init(repo: Repository, store: RepoStore, options: RepoRowOptions, sessions: [ClaudeSession], isStartingSession: Bool,
          isActive: Bool, isSelected: Bool = false, atLeadingEdge: Bool, popover: Binding<RepoPopover?>, isExpanded: Bool? = nil,
-         buttonsCoverName: Bool = false, editStart: @escaping () -> Void, prompt: @escaping () -> String? = { nil }) {
+         buttonsCoverName: Bool = false, prompt: @escaping () -> String? = { nil }) {
         self.buttonsCoverName = buttonsCoverName
         self.repo = repo
         server = repo.server
@@ -114,7 +111,6 @@ struct RepoRowLine: View {
         self.atLeadingEdge = atLeadingEdge
         _popover = popover
         self.isExpanded = isExpanded
-        self.editStart = editStart
         self.prompt = prompt
     }
 
@@ -234,11 +230,12 @@ struct RepoRowLine: View {
                 ProgressView().controlSize(.small).frame(width: 24, height: 22)
             } else {
                 // Publishing a local-only repository sits where Push goes once it's published, so its
-                // next step is in the same spot.
+                // next step is in the same spot. It isn't prominent: the tinted button is for work waiting
+                // to go out, and a repository kept local on purpose would otherwise call for it on every hover.
                 ForEach(repo.syncSteps, id: \.self) { step in
                     switch step {
                     case .pull: Button("Pull") { step.perform(on: repo) }
-                    case .publishRepository: Button("Publish") { popover = .publish }.prominentButton()
+                    case .publishRepository: Button("Publish") { popover = .publish }
                     case .publishBranch, .push:
                         Button(step == .push ? "Push" : "Publish") { step.perform(on: repo) }.prominentButton()
                     }
@@ -246,7 +243,7 @@ struct RepoRowLine: View {
             }
             if !repo.isMissing {
                 // No star here: it sits by the name (see `title`).
-                ServerControls(repo: repo, editStart: editStart)
+                ServerControls(repo: repo)
                 if isStartingSession {
                     // The first `claude --bg` can take a while to start Claude Code's service; without this nothing seems to happen.
                     ProgressView().controlSize(.small).frame(width: 24, height: 22)
@@ -280,6 +277,83 @@ struct RepoRowLine: View {
         .controlSize(.small)
         .frame(height: 22)
         .fixedSize()
+    }
+}
+
+/// What a repository has to say until it's dealt with, in the panel's row and the main window alike: a
+/// git command that failed, a folder the agent doesn't trust yet, and the agent needing a new login.
+struct RepoNotices: View {
+    @ObservedObject var repo: Repository
+
+    var body: some View {
+        if let error = repo.error {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Text(verbatim: error)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+                IconButton(systemName: "xmark", help: "Dismiss") { repo.error = nil }
+            }
+            .font(.caption)
+            .revealsGently(when: repo.errorJustShown)
+        }
+        if let prompt = repo.untrustedPrompt {
+            UntrustedFolderNotice(repo: repo, prompt: prompt)
+        }
+        // Not when the panel's top already asks to log in, which fixes this one too.
+        if repo.needsAgentLogin && AgentStatus.shared.shownProblem != .loggedOut {
+            AgentLoginNotice(message: "\(AgentStatus.shared.info.name) needs you to log in again.",
+                             dismiss: { repo.needsAgentLogin = false },
+                             done: { repo.needsAgentLogin = false; repo.draft.write() })
+        }
+    }
+}
+
+/// The first steps with no repositories yet, the usual one first: someone new to Bridge nearly always
+/// has repositories already, so finding them leads. The panel opens each as a page, the window as a popover.
+struct NoRepositoriesActions: View {
+    let find: () -> Void
+    let newProject: () -> Void
+    let clone: () -> Void
+    let add: () -> Void
+
+    var body: some View {
+        // Four regular buttons in one line were wider than the panel.
+        VStack(spacing: 10) {
+            HStack {
+                Button("Find repositories…", action: find)
+                    .prominentButton()
+                Button("New project…", action: newProject)
+            }
+            HStack {
+                Button("Clone…", action: clone)
+                Button("Add repository…", action: add)
+            }
+            .buttonStyle(.link)
+            .font(.callout)
+        }
+    }
+}
+
+/// When the sort menu's filters hide every repository: says so, with a way back, rather than leaving the
+/// filters to be found in that menu. In the panel and the window's sidebar.
+struct NoMatchingRepos: View {
+    @ObservedObject var store: RepoStore
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("No repositories match the filters")
+                .foregroundStyle(.secondary)
+            Button("Show all") {
+                store.favoritesOnly = false
+                store.hideUncolored = false
+                store.hideInactive = false
+            }
+            .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(24)
     }
 }
 
@@ -329,22 +403,19 @@ struct RepoContextMenu: View {
     let store: RepoStore
     let agent: AgentInfo
     @Binding var popover: RepoPopover?
-    let editStart: () -> Void
     let copyPath: () -> Void
     /// In the window's sidebar, which is the Bridge window.
     var inWindow = false
     /// Shows the notes somewhere else than in a popover: the window has a notes pane for them.
     var openNotes: (() -> Void)? = nil
+    /// The start command editor, a page: in the panel, or a sheet over the window.
+    @Environment(\.openPage) private var openPage
 
     var body: some View {
         if !inWindow {
             Button("Open in the Bridge window") { MainWindow.shared.show(store, selecting: repo) }
         }
-        Menu("Open in") {
-            ForEach(Editor.installed) { editor in
-                AppMenuButton(editor.name, icon: editor.menuIcon) { editor.open(repo.path) }
-            }
-        }
+        Menu("Open in") { OpenInMenuItems(path: repo.path) }
         GitHubMenuItems(repo: repo) { popover = .publish }
         if !repo.isMissing {
             Divider()
@@ -365,7 +436,7 @@ struct RepoContextMenu: View {
         if agent.can(.skills) {
             Button("\(agent.name) skills…") { popover = .skills }
         }
-        Button("Start command…", action: editStart)
+        Button("Start command…") { openPage(.startCommand(path: repo.path)) }
         Divider()
         Button("Copy path", action: copyPath)
         Divider()

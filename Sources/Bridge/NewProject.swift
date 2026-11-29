@@ -87,9 +87,8 @@ final class ProjectTools: ObservableObject {
 struct NewProjectForm: View {
     @FocusState private var nameFocused: Bool
     @ObservedObject var store: RepoStore
-    /// A page of the menu bar panel (`PanelPage`): its header has the title and the way back, so the
-    /// form leaves out its own title and Cancel, and fills the panel's width.
-    var isPage = false
+    /// A page (`PanelPage`): its header has the title and the way back, so the form has no title or
+    /// Cancel of its own, and fills the width.
     let dismiss: () -> Void
     @ObservedObject private var tools = ProjectTools.shared
     @State private var isCreating = false
@@ -107,9 +106,6 @@ struct NewProjectForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !isPage {
-                Text("New project").font(.headline)
-            }
             // A native form: labels right-aligned in a column, like the system's own dialogs, with its
             // switches as rows below it.
             Form {
@@ -171,9 +167,6 @@ struct NewProjectForm: View {
             }
             HStack {
                 Spacer()
-                if !isPage {
-                    Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction)
-                }
                 if isCreating {
                     ProgressView().controlSize(.small)
                 }
@@ -184,8 +177,7 @@ struct NewProjectForm: View {
             }
         }
         .padding(12)
-        .frame(width: isPage ? nil : 340)
-        .frame(maxWidth: isPage ? .infinity : nil, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             folder = store.newProjectFolder
             tools.look()

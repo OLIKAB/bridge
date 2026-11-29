@@ -126,33 +126,96 @@ public struct AppMenuButton: View {
     }
 }
 
-/// Pops a native menu at the mouse, so the folder button can look like the other icon buttons.
-public enum EditorMenu {
-    private final class Item: NSMenuItem {
-        private let handler: () -> Void
+/// The "Open in" list for `path`, each app with its icon: Finder, the editors and every terminal for a
+/// folder, only the editors for a file. The same in a right-click submenu and behind a button.
+public struct OpenInMenuItems: View {
+    let path: String
+    let isFile: Bool
 
-        init(_ title: String, image: NSImage? = nil, handler: @escaping () -> Void) {
-            self.handler = handler
-            super.init(title: title, action: #selector(run), keyEquivalent: "")
-            target = self
-            self.image = image
-        }
-
-        required init(coder: NSCoder) { fatalError() }
-
-        @objc private func run() { handler() }
+    public init(path: String, isFile: Bool = false) {
+        self.path = path
+        self.isFile = isFile
     }
 
-    @MainActor public static func show(for path: String) {
+    public var body: some View {
+        ForEach(isFile ? Editor.forFiles : Editor.installed) { editor in
+            AppMenuButton(editor.name, icon: editor.menuIcon) { editor.open(path) }
+        }
+    }
+}
+
+/// "Open in" as a glass button in a line of them (beside the terminal and send buttons), with the
+/// chevron every control that opens a menu has, so it doesn't pass for a button that opens one app.
+/// A real button (`fieldRowButton`) that pops the menu up under itself: a SwiftUI `Menu` styled as a
+/// button didn't take the glass and stood out flat and dark among the glass buttons beside it.
+public struct OpenInMenu: View {
+    let path: String
+    @State private var anchor = MenuAnchor()
+
+    public init(path: String) {
+        self.path = path
+    }
+
+    public var body: some View {
+        Button(action: show) {
+            // `PanelMenu`'s chevron, so every menu button carries the same mark.
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .fieldRowButton()
+        .background(MenuAnchorView(anchor: anchor))
+        .panelTooltip("Open in")
+        .accessibilityLabel("Open in")
+    }
+
+    /// The same list as `OpenInMenuItems`, each app with its icon, just under the button's leading edge.
+    private func show() {
         let menu = NSMenu()
-        // A file goes to the editors only; a folder to the whole "Open in" list.
-        var isFolder: ObjCBool = false
-        FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
-        for editor in isFolder.boolValue ? Editor.installed : Editor.forFiles {
-            menu.addItem(Item("Open in \(editor.name)", image: editor.menuIcon) { editor.open(path) })
+        for editor in Editor.installed {
+            menu.addItem(ActionMenuItem(editor.name, image: editor.menuIcon) { editor.open(path) })
         }
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        guard let view = anchor.view else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.height + 4 : -4), in: view)
     }
+}
+
+/// The view behind a button, for popping a menu up under it.
+final class MenuAnchor {
+    weak var view: NSView?
+}
+
+private struct MenuAnchorView: NSViewRepresentable {
+    let anchor: MenuAnchor
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        anchor.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        anchor.view = view
+    }
+}
+
+/// A menu item that runs a closure.
+private final class ActionMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, image: NSImage?, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+        self.image = image
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func run() { handler() }
 }
 
 /// Quiet monochrome icon button; it only takes on its tint while hovered.

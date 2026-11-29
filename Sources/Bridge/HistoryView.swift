@@ -41,7 +41,9 @@ struct HistoryView: View {
                     .onExitCommand { query = "" }
                     .focused($searchFocused)
                     .panelField()
-                    .padding(8)
+                    // As tall as Changes' stage-all line, so the line under it stays put between the tabs.
+                    .padding(.horizontal, MainLayout.paneInset)
+                    .frame(height: MainLayout.listToolbarHeight)
                 Divider()
             }
             list
@@ -76,7 +78,10 @@ struct HistoryView: View {
                 if !loaded || (!query.isEmpty && results == nil) {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !query.isEmpty {
+                    // The whole column, as the list it replaces: without it the column centered the search
+                    // field and this together, and the field jumped down to the middle.
                     ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ContentUnavailableView("No commits yet", systemImage: "clock")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -89,6 +94,7 @@ struct HistoryView: View {
                     ForEach(shown) { commit in
                         CommitRow(commit: commit, isUnpushed: unpushed.contains(commit.sha))
                             .copiedConfirmation(copies[commit.sha] ?? 0)
+                            .panelListRow(isSelected: state.commit?.id == commit.id)
                             .tag(commit.id)
                             .onAppear { if results == nil, commit.id == commits.last?.id { loadMore() } }
                             .contextMenu { menu(for: commit) }
@@ -117,7 +123,19 @@ struct HistoryView: View {
             unpushed = await ahead
             reachedEnd = commits.count < 100
             if let selected = state.commit, !commits.contains(selected) { state.commit = nil }
+            selectFirstIfNone()
         }
+        // Search results too: the first match is shown rather than an empty pane beside the list.
+        .onChange(of: results?.map(\.id)) { selectFirstIfNone(replacingHidden: true) }
+    }
+
+    /// The newest commit is shown when none is picked, so the pane beside the list is never empty while
+    /// there's something to show. `replacingHidden` also moves on from a pick a search has hidden.
+    private func selectFirstIfNone(replacingHidden: Bool = false) {
+        if let selected = state.commit, !replacingHidden || shown.contains(selected) { return }
+        guard let first = shown.first else { return }
+        state.commit = first
+        state.commitFile = nil
     }
 
     private func loadMore() {
@@ -301,7 +319,8 @@ private struct CommitDetail: View {
     @State private var paneWidth: CGFloat = 0
     @State private var message: String?
     @State private var files: [CommitFile] = []
-    @State private var diff: FileDiff?
+    /// The diff and the file it's of, shown only beside that file (as in `ChangesDetail`).
+    @State private var diff: (file: String, diff: FileDiff)?
     @State private var copied = false
     /// Copies of each file's path, for the "Copied" confirmation on its row.
     @State private var fileCopies: [String: Int] = [:]
@@ -361,6 +380,7 @@ private struct CommitDetail: View {
                         KindBadge(kind: file.kind)
                     }
                     .copiedConfirmation(fileCopies[file.id] ?? 0)
+                    .panelListRow(isSelected: selectedFile == file.id)
                     .tag(file.id)
                 }
                 .listStyle(.plain)
@@ -386,7 +406,7 @@ private struct CommitDetail: View {
                 // Together no wider than the room the window has for this side (`MainLayout.Widths`), and
                 // never so wide the diff can't keep its minimum: the split view only shrinks its last pane.
                 .frame(minWidth: fileListMin, idealWidth: MainLayout.Widths.ideal(240, fileListMin, fileListMax), maxWidth: fileListMax)
-                DiffView(diff: selectedFile == nil ? nil : diff)
+                DiffView(diff: selectedFile != nil && diff?.file == selectedFile ? diff?.diff : nil)
                     .frame(minWidth: diffMin, maxWidth: .infinity)
             }
             // This side's own width, set by the window's split view; the panes' minimums fit inside it.
@@ -407,7 +427,7 @@ private struct CommitDetail: View {
             let new = await repo.diff(for: file, in: commit)
             // A slow diff of the previously selected file mustn't replace the one now selected.
             guard !Task.isCancelled, selectedFile == file.id else { return }
-            diff = new
+            diff = (file.id, new)
         }
     }
 }

@@ -89,37 +89,6 @@ final class RepoRemoval: ObservableObject {
     }
 }
 
-/// The line at the top of the list after repositories were removed, with Undo. Observes the removal
-/// alone, so the list doesn't redraw with it.
-struct RemovalUndoRow: View {
-    /// Not observed: it changes with every repository's every change.
-    let store: RepoStore
-    var showsDivider = true
-    @ObservedObject private var removal = RepoRemoval.shared
-
-    var body: some View {
-        if let message = removal.last.map(removal.summary) ?? removal.failure {
-            HStack(spacing: 6) {
-                Image(systemName: "info.circle").foregroundStyle(.secondary)
-                Text(message)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if removal.last != nil {
-                    Button("Undo") { removal.undo(store) }
-                        .buttonStyle(.link)
-                }
-                IconButton(systemName: "xmark", help: "Dismiss") { removal.dismiss() }
-            }
-            .font(.caption)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .revealsGently()
-            if showsDivider { PanelDivider() }
-        }
-    }
-}
-
 // MARK: - What's suggested
 
 /// Whether a repository in Bridge is suggested for cleaning up, and what its row says about it.
@@ -208,7 +177,6 @@ struct CleanupAssessment {
 /// everything that exists only on this Mac.
 struct CleanUpRepositoriesForm: View {
     @ObservedObject var store: RepoStore
-    var isPage = false
     /// Called with what went wrong, for the panel to show, or nil.
     let done: (String?) -> Void
     @ObservedObject private var groups = RepoGroups.shared
@@ -231,9 +199,6 @@ struct CleanUpRepositoriesForm: View {
         let items = assessed()
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                if !isPage {
-                    Text("Clean up repositories").font(.headline)
-                }
                 HStack(spacing: 6) {
                     TextField("Filter", text: $filter)
                         .focused($filterFocused)
@@ -256,8 +221,7 @@ struct CleanUpRepositoriesForm: View {
             PanelDivider()
             footer.padding(12)
         }
-        .frame(width: isPage ? nil : 460)
-        .frame(maxWidth: isPage ? .infinity : nil, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             store.refreshAll()
             applySuggestions()
@@ -387,9 +351,6 @@ struct CleanUpRepositoriesForm: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !isPage {
-                    Button("Cancel") { done(nil) }.keyboardShortcut(.cancelAction)
-                }
                 Button(movesToTrash ? (count == 0 ? "Move to Trash" : "Move \(count) to Trash") : (count == 0 ? "Remove" : "Remove \(count)")) {
                     run()
                 }
