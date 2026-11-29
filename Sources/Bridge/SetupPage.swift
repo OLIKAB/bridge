@@ -12,8 +12,10 @@ struct AgentPicker: View {
             Text("Automatic (\(status.automaticAgentName))").tag(CodingAgents.automatic)
             Divider()
             ForEach(CodingAgents.all.map(\.id), id: \.self) { id in
-                let name = CodingAgents.agent(id: id)?.name ?? id
-                Text(status.installedAgents.contains(id) ? name : "\(name) (not installed)").tag(id)
+                let agent = CodingAgents.agent(id: id)
+                let name = agent?.name ?? id
+                PickerItem(status.installedAgents.contains(id) ? name : "\(name) (not installed)", icon: agent.map { menuSized($0.logo) })
+                    .tag(id)
             }
             Divider()
             Text("None").tag(CodingAgents.none)
@@ -36,12 +38,14 @@ struct TerminalPicker: View {
             Text("Automatic (\(status.automaticTerminalName))").tag(CodingAgents.automatic)
             Divider()
             ForEach(status.installedTerminals, id: \.self) { id in
-                Text(Terminals.all.first { $0.id == id }?.name ?? id).tag(id)
+                let terminal = Terminals.all.first { $0.id == id }
+                PickerItem(terminal?.name ?? id, icon: terminal.flatMap { AppIcon.menu(bundleId: $0.bundleId) }).tag(id)
             }
             if !status.agentEditors.isEmpty {
                 Divider()
                 ForEach(status.agentEditors, id: \.self) { id in
-                    Text(AgentEditors.all.first { $0.id == id }?.name ?? id).tag(id)
+                    let editor = AgentEditors.all.first { $0.id == id }
+                    PickerItem(editor?.name ?? id, icon: editor.flatMap { AppIcon.menu(bundleId: $0.bundleId) }).tag(id)
                 }
             }
             // An editor picked before its extension or the agent changed: still shown, so the picker
@@ -53,7 +57,34 @@ struct TerminalPicker: View {
     }
 }
 
-/// Every setting of Bridge on one page of the panel (`PanelPage.settings`), from the gear menu on
+/// A picker's line for an app or agent: its icon before the name, as in "Open in" menus (`AppIcon`).
+/// "Automatic" and "None" stay text, as they aren't one app.
+private struct PickerItem: View {
+    let title: String
+    let icon: NSImage?
+
+    init(_ title: String, icon: NSImage?) {
+        self.title = title
+        self.icon = icon
+    }
+
+    var body: some View {
+        if let icon {
+            Label { Text(verbatim: title) } icon: { Image(nsImage: icon) }
+        } else {
+            Text(verbatim: title)
+        }
+    }
+}
+
+/// An agent's logo (a template image of any size) at a menu item's 16 pt, without resizing the shared copy.
+@MainActor private func menuSized(_ image: NSImage) -> NSImage {
+    let copy = image.copy() as! NSImage
+    copy.size = NSSize(width: 16, height: 16)
+    return copy
+}
+
+/// Every setting of Bridge on one page of the panel (`PanelPage.settings`), from the ⋯ menu on
 /// either tab and from the main window. They used to be spread over the Repos tab's gear menu (about
 /// twenty lines, the picks hidden in submenus), the Servers tab's and a separate setup page; the gear
 /// menus now keep only what's used often in their tab (fetch or refresh, sorting and filters).

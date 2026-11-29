@@ -215,7 +215,7 @@ struct MenuPanel: View {
                 PanelTabs()
                 Spacer()
                 HStack(spacing: 2) {
-                    // Fetch all is in the settings menu (and ⌘R); while it runs, this says so.
+                    // Fetch all is in the ⋯ menu (and ⌘R); while it runs, this says so.
                     if store.isFetchingAll {
                         ProgressView().controlSize(.small).frame(width: 24, height: 22)
                     }
@@ -257,6 +257,9 @@ struct MenuPanel: View {
 
             PanelDivider()
 
+            // What's below the header slides in on a switch to this tab. The header stays: its buttons are
+            // where the Servers tab's are, and the prompt field mustn't wait for the fade to show.
+            VStack(alignment: .leading, spacing: 0) {
             // What adding, finding or removing repositories did, and a problem with the agent's setup,
             // are said in the panel's status line (`StatusLine`) rather than in lines of their own here.
             ForEach(store.settingUp, id: \.self) { path in
@@ -315,7 +318,8 @@ struct MenuPanel: View {
                 MenuPanelList(maxHeight: 560, onOverflow: { ExpandedRepo.shared.overflow = $0 }) {
                     // Inside the scroll view, so a row picked with the arrow keys can be scrolled to.
                     ScrollViewReader { proxy in
-                    // A faint inset line between rows and before each group, so a long list is easy to scan.
+                    // No lines between rows, only room before each group, as in a sidebar: with a line
+                    // under every row, a group's heading read as one more row.
                     // Lazy, so only the rows in view are built: with nearly a hundred repositories, every
                     // row built made opening the panel take over a second, nearly all of it SwiftUI going
                     // over each row's buttons and menus when the prompt field took the keyboard. Sized by
@@ -328,24 +332,21 @@ struct MenuPanel: View {
                         let sections = groups.sections(store.visibleRepos) { groups.group(ofRepo: $0.path) }
                         ForEach(sections, id: \.id) { section in
                             if !section.isOnly {
+                                // Room, not a line, before a group: a line made its heading look
+                                // like one more row.
                                 if section.id != sections.first?.id {
-                                    PanelDivider(subtle: true).padding(.top, 4)
+                                    Color.clear.frame(height: 14)
                                 }
                                 RepoGroupHeader(section: section, store: store)
                             }
                             if section.isOnly || !groups.isCollapsed(section.name, in: .repos) {
                                 ForEach(section.items) { repo in
-                                    VStack(spacing: 0) {
-                                        if repo.id != section.items.first?.id {
-                                            PanelDivider(subtle: true)
-                                        }
-                                        RepoRow(repo: repo, store: store, options: rowOptions,
-                                                sessions: claude.sessions(in: repo.path),
-                                                isStartingSession: claude.isStarting(in: repo.path))
-                                            // Press and hold to drag it into another group, or to another
-                                            // place among its color (see `RepoStore.reorderBlocker`).
-                                            .repoDragRow(repo, group: section.name, groupsShown: !section.isOnly, store: store)
-                                    }
+                                    RepoRow(repo: repo, store: store, options: rowOptions,
+                                            sessions: claude.sessions(in: repo.path),
+                                            isStartingSession: claude.isStarting(in: repo.path))
+                                        // Press and hold to drag it into another group, or to another
+                                        // place among its color (see `RepoStore.reorderBlocker`).
+                                        .repoDragRow(repo, group: section.name, groupsShown: !section.isOnly, store: store)
                                     // A group opened by a click settles its rows into place; rows
                                     // scrolled into view just show.
                                     .revealsGently(when: justOpened.contains("\(PanelTab.repos.rawValue):\(section.name ?? "")"))
@@ -372,6 +373,8 @@ struct MenuPanel: View {
                     }
                 }
             }
+            }
+            .slidesWithTab(.repos)
         }
     }
 
@@ -712,6 +715,10 @@ private struct RepoRow: View {
                     IconButton(systemName: "xmark", help: "Dismiss") { repo.error = nil }
                 }
                 .font(.caption)
+                .revealsGently(when: repo.errorJustShown)
+            }
+            if let prompt = repo.untrustedPrompt {
+                UntrustedFolderNotice(repo: repo, prompt: prompt)
             }
             // Not when the panel's top already asks to log in, which fixes this row too.
             if repo.needsAgentLogin && AgentStatus.shared.shownProblem != .loggedOut {
@@ -804,7 +811,7 @@ private struct RepoRow: View {
             Button("Open in the Bridge window") { MainWindow.shared.show(store, selecting: repo) }
             Menu("Open in") {
                 ForEach(Editor.installed) { editor in
-                    Button(editor.name) { editor.open(repo.path) }
+                    AppMenuButton(editor.name, icon: editor.menuIcon) { editor.open(repo.path) }
                 }
             }
             GitHubMenuItems(repo: repo) { showPublish = true }
@@ -888,17 +895,16 @@ private struct RepoRow: View {
 
     /// One mark for the repository's background Claude sessions, the one that needs you most.
     @ViewBuilder private var sessionBadge: some View {
-        if isStartingSession {
-            ProgressView().controlSize(.mini)
-        } else if sessions.contains(where: { $0.state == .blocked }) {
-            Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
-        } else if sessions.contains(where: { $0.state == .failed }) {
-            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-        } else if sessions.contains(where: { $0.state == .working }) {
-            ProgressView().controlSize(.mini)
-        } else if sessions.contains(where: { $0.state == .done }) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        }
+        if let mark = sessionMark { SessionMarkView(mark: mark) }
+    }
+
+    private var sessionMark: SessionMark? {
+        if isStartingSession { return .working }
+        if sessions.contains(where: { $0.state == .blocked }) { return .blocked }
+        if sessions.contains(where: { $0.state == .failed }) { return .failed }
+        if sessions.contains(where: { $0.state == .working }) { return .working }
+        if sessions.contains(where: { $0.state == .done }) { return .done }
+        return nil
     }
 
     /// Whether the open row has the commit field, which then carries the status (see `commitPlaceholder`).
@@ -1054,8 +1060,7 @@ private struct RepoRow: View {
             if ModifierKeys.shared.option && background {
                 // With a prompt typed at the top it starts right away; without one there's nothing to run yet.
                 if let prompt = store.pendingClaudePrompt {
-                    // Only a failure goes to the row, so a start doesn't clear a git error still showing there.
-                    Task { if let error = await claude.start(prompt, in: repo.path) { repo.error = error } }
+                    Task { await claude.start(prompt, in: repo) }
                 } else {
                     showBackgroundClaude = true
                 }
@@ -1316,14 +1321,22 @@ private struct ClaudeComposer: View {
             repoPlaceholder = nil
         }
         let recent = Array(files.prefix(8))
+        var isFirst = true
         while !Task.isCancelled {
             if store.claudePrompt.isEmpty {
-                if repo != nil {
-                    repoPlaceholder = ComposerPlaceholder.forRepo(recentFiles: recent, other: repoPlaceholder)
-                } else {
-                    placeholderIndex = ComposerPlaceholder.next(after: placeholderIndex)
+                // The first in the same frame as the row picked; the timed ones after it crossfade, as
+                // they change beside where the user is looking without anything having been clicked.
+                var transaction = Transaction(animation: isFirst ? nil : PanelMotion.reveal)
+                transaction.disablesAnimations = isFirst
+                withTransaction(transaction) {
+                    if repo != nil {
+                        repoPlaceholder = ComposerPlaceholder.forRepo(recentFiles: recent, other: repoPlaceholder)
+                    } else {
+                        placeholderIndex = ComposerPlaceholder.next(after: placeholderIndex)
+                    }
                 }
             }
+            isFirst = false
             try? await Task.sleep(for: Self.rotation)
         }
     }
@@ -1340,6 +1353,7 @@ private struct ClaudeComposer: View {
                             Text(verbatim: placeholder)
                                 .foregroundStyle(Color(nsColor: .placeholderTextColor))
                                 .lineLimit(1)
+                                .contentTransition(.opacity)
                                 .padding(.leading, PanelMetrics.fieldTextInset)
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
@@ -1435,7 +1449,7 @@ private struct ShortcutStrip: View {
                         if agent.can(.background) {
                             Button("Run in background") {
                                 // Shown in the row like a failed git command; the session shows up under the row once it runs.
-                                Task { if let error = await BackgroundClaude.shared.start(skill, in: repo.path) { repo.error = error } }
+                                Task { await BackgroundClaude.shared.start(skill, in: repo) }
                             }
                             Divider()
                         }
@@ -1588,7 +1602,7 @@ private struct SkillPicker: View {
     }
 }
 
-/// New projects, adding repositories and the app's settings, behind a gear button; in the panel and the main window.
+/// New projects and adding repositories, behind the + button; in the panel and the main window.
 /// The forms for a new project and cloning open as a page of the menu bar panel (`openPage`), and as
 /// popovers from this button in the main window. Everything that brings in a repository, next to the tabs where the list is, rather than among the settings.
 struct AddRepositoryMenu: View {
@@ -1652,10 +1666,13 @@ struct AddRepositoryMenu: View {
     }
 }
 
-/// What's used often in the Repos tab (fetch, the list's order and filters) behind the gear button, and
+/// What's used often in the Repos tab (fetch, the list's order and filters) behind the ⋯ button, and
 /// Settings…, a page of the panel (`SettingsPage`) with everything else; in the panel and the main
 /// window (where the order and filters apply to the sidebar). The settings were here too, about twenty
 /// lines with the picks hidden in submenus.
+/// ⋯ rather than a gear, and named for its tab: the Servers tab has one in the same place with its own
+/// list's options, and a gear promised the app's settings, the same whichever tab showed. ⋯ is macOS's
+/// mark for options of what's in view (Finder, Mail), which are expected to follow the view.
 struct SettingsMenu: View {
     @ObservedObject var store: RepoStore
     /// Opens the settings page (`PanelPage.settings`) in the panel.
@@ -1663,7 +1680,7 @@ struct SettingsMenu: View {
     @ObservedObject private var groups = RepoGroups.shared
 
     var body: some View {
-        PanelMenu(help: "Settings") {
+        PanelMenu(help: "Repos options") {
             if !store.repos.isEmpty {
                 Button("Fetch all repositories") { Task { await store.fetchAll(quietly: false) } }
                     .keyboardShortcut("r", modifiers: .command)
@@ -1694,9 +1711,9 @@ struct SettingsMenu: View {
                 .keyboardShortcut(",", modifiers: .command)
             Button("Quit Bridge") { NSApp.terminate(nil) }
         } icon: {
-            Image(systemName: "gearshape").foregroundStyle(.secondary)
+            Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)
         }
-        .accessibilityLabel("Settings")
+        .accessibilityLabel("Repos options")
     }
 }
 /// Start and stop the repository's web app, which runs in the background, and open it in the browser.
@@ -1753,6 +1770,16 @@ struct ServerControls: View {
                 if server.failure?.kind == .missingDependencies, server.canReinstall, !repo.startsInTerminal {
                     Button("Reinstall") { server.start(command, reinstall: true) }
                         .buttonStyle(.panelChip)
+                }
+                // A saved command run in the wrong folder, while Bridge's own pick finds the app in a subfolder
+                // (an old shell package.json at the root, the app in `version1/`): one click switches to that.
+                if server.failure?.kind == .wrongFolder, repo.customStart != nil,
+                   let folder = repo.detectedStartFolder, let detected = repo.detectedStartCommand {
+                    Button("Use \(folder)") {
+                        repo.customStart = nil
+                        server.start(detected)
+                    }
+                    .buttonStyle(.panelChip)
                 }
                 IconButton(systemName: "exclamationmark.triangle",
                            help: "The app stopped (exit code \(code))\(server.failure.map { ": \($0.summary)" } ?? ""). Show its output",

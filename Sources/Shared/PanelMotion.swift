@@ -18,6 +18,8 @@ public enum PanelMotion {
     public static let disclose = Animation.snappy
     /// A page of the panel pushed in or back.
     public static let page = Animation.snappy
+    /// A tab's content sliding in after a switch (`slidesInSideways`), quicker than a page.
+    public static let tab = Animation.snappy(duration: 0.25)
     /// Kept clear above and below every highlight, so two lit rows next to each other (one hovered,
     /// one open) read as two shapes rather than merging into one block.
     public static let highlightGap: CGFloat = 1
@@ -137,6 +139,62 @@ extension EnvironmentValues {
     /// True while the view is inside content that is fading in (`revealsGently`), so controls drawn
     /// with the system's materials can stay hidden until it's opaque (`hiddenWhileFadingIn`).
     @Entry var panelIsFadingIn = false
+}
+
+public extension View {
+    /// Content that slides in a few points sideways and fades in each time `arrival` changes, from the
+    /// side `edge` names: a tab switched to, coming from the side its segment is on, so the content
+    /// follows the tab switch's lens rather than snapping in after it. Shorter than a page's push, as
+    /// a tab is a neighbour, not something opened from the one before. Offset and opacity only, both
+    /// always applied (at rest 0 and 1), so a switch changes no layout and adds or drops no layers;
+    /// fields and glass buttons in it stay hidden until it's opaque (`hiddenWhileFadingIn`). At once
+    /// with Reduce Motion.
+    func slidesInSideways(_ arrival: Int, from edge: HorizontalEdge) -> some View {
+        modifier(SidewaysArrival(arrival: arrival, edge: edge))
+    }
+}
+
+private struct SidewaysArrival: ViewModifier {
+    let arrival: Int
+    let edge: HorizontalEdge
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var offset: CGFloat = 0
+    @State private var opacity: Double = 1
+    /// Until the fade has finished, not as it starts: an environment value isn't animated, so the
+    /// fields would otherwise come back at once, into content still partly transparent.
+    @State private var isFadingIn = false
+    @State private var runs = 0
+
+    static let distance: CGFloat = 12
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.panelIsFadingIn, isFadingIn)
+            .opacity(opacity)
+            .offset(x: offset)
+            .onChange(of: arrival) {
+                guard !reduceMotion else { return }
+                // The starting place first, unanimated and drawn, then the move from there.
+                var start = Transaction()
+                start.disablesAnimations = true
+                withTransaction(start) {
+                    offset = edge == .trailing ? Self.distance : -Self.distance
+                    opacity = 0
+                    isFadingIn = true
+                }
+                runs += 1
+                let run = runs
+                DispatchQueue.main.async {
+                    withAnimation(PanelMotion.tab) {
+                        offset = 0
+                        opacity = 1
+                    } completion: {
+                        // Not one cut short by a switch straight back.
+                        if run == runs { isFadingIn = false }
+                    }
+                }
+            }
+    }
 }
 
 public extension View {

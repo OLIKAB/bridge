@@ -84,15 +84,47 @@ private struct ClaudeSessionIcon: View {
     let isBusy: Bool
 
     var body: some View {
-        if isBusy || session.state == .working {
-            ProgressView().controlSize(.mini)
+        let mark: SessionMark = if isBusy || session.state == .working {
+            .working
         } else {
             switch session.state {
-            case .blocked: Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
-            case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-            case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-            case .stopped, .working: Image(systemName: "pause.circle").foregroundStyle(.secondary)
+            case .blocked: .blocked
+            case .done: .done
+            case .failed: .failed
+            case .stopped, .working: .stopped
             }
+        }
+        SessionMarkView(mark: mark)
+    }
+}
+
+/// What a background session's mark says, in a row's line or on the session itself.
+enum SessionMark: Equatable {
+    case working, blocked, failed, done, stopped
+}
+
+/// A session's mark, turning from one into the next: the spinner giving way to the check (or to the
+/// question that needs an answer) happens while nobody is clicking, so it fades and grows in on
+/// `arrive`'s spring rather than snapping, and is noticed. Scoped to the mark, so nothing around it moves.
+struct SessionMarkView: View {
+    let mark: SessionMark
+
+    var body: some View {
+        ZStack {
+            symbol
+                .id(mark)
+                .transition(.opacity.combined(with: .scale(scale: 0.6)))
+        }
+        .animation(PanelMotion.arrive, value: mark)
+    }
+
+    @ViewBuilder private var symbol: some View {
+        switch mark {
+        case .working: ProgressView().controlSize(.mini)
+        case .blocked: Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
+        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        case .stopped: Image(systemName: "pause.circle").foregroundStyle(.secondary)
         }
     }
 }
@@ -301,7 +333,9 @@ struct BackgroundClaudeForm: View {
                 .focused($focused)
                 .onSubmit(start)
                 .panelField()
-            if let error {
+            if needsTrust {
+                Text(UntrustedFolderNotice.explanation).font(.caption).fixedSize(horizontal: false, vertical: true)
+            } else if let error {
                 Text(verbatim: error).font(.caption).foregroundStyle(.red).lineLimit(4).textSelection(.enabled)
             }
             HStack(alignment: .top) {
@@ -310,8 +344,16 @@ struct BackgroundClaudeForm: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
+                // The other answer to Claude Code's trust question, as in its terminal prompt, rather than
+                // leaving closing the popover as the only way to say no. Nothing is recorded: an untrusted
+                // folder is asked about again next time, as Claude Code itself does.
+                if needsTrust {
+                    Button("Don't trust", action: dismiss)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(isStarting)
+                }
                 Button(action: start) {
-                    if isStarting { ProgressView().controlSize(.small) } else { Text("Start") }
+                    if isStarting { ProgressView().controlSize(.small) } else { Text(needsTrust ? "Trust and start" : "Start") }
                 }
                 .keyboardShortcut(.defaultAction)
                 .prominentButton()
@@ -328,14 +370,55 @@ struct BackgroundClaudeForm: View {
 
     private var trimmed: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Claude Code refused the folder as untrusted: the button then trusts it and starts, said in its label.
+    private var needsTrust: Bool { Claude.isUntrustedWorkspace(error) }
+
     private func start() {
         guard !trimmed.isEmpty, !isStarting else { return }
+        let trusting = needsTrust
         isStarting = true
         error = nil
         Task {
-            error = await BackgroundClaude.shared.start(trimmed, in: repo.path)
+            let claude = BackgroundClaude.shared
+            error = trusting ? await claude.trustAndStart(trimmed, in: repo.path) : await claude.start(trimmed, in: repo.path)
             isStarting = false
             if error == nil { dismiss() }
         }
+    }
+}
+
+/// In a repository's row when a background session started from it was refused because Claude Code
+/// doesn't trust the folder yet. Its trust prompt only shows in an interactive session, so Bridge asks
+/// instead, saying what trusting means, and records the same answer (`Claude.trust`).
+struct UntrustedFolderNotice: View {
+    @ObservedObject var repo: Repository
+    let prompt: String
+    @State private var isStarting = false
+
+    static let explanation = "Claude Code hasn't been trusted in this folder yet. Trusting it lets Claude Code use the project's settings, hooks and MCP servers, as when you accept its prompt in a terminal."
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "lock.shield").foregroundStyle(.orange)
+            Text(Self.explanation).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button {
+                isStarting = true
+                Task {
+                    let error = await BackgroundClaude.shared.trustAndStart(prompt, in: repo.path)
+                    isStarting = false
+                    repo.untrustedPrompt = nil
+                    if let error { repo.error = error }
+                }
+            } label: {
+                if isStarting { ProgressView().controlSize(.mini) } else { Text("Trust and start") }
+            }
+            .glassButtons()
+            .controlSize(.small)
+            .disabled(isStarting)
+            .hiddenWhileFadingIn()
+            IconButton(systemName: "xmark", help: "Dismiss") { repo.untrustedPrompt = nil }
+        }
+        .font(.caption)
     }
 }

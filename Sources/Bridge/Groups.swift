@@ -330,14 +330,12 @@ struct GroupHeader<Summary: View, Menu: View>: View {
     var body: some View {
         let isCollapsed = groups.isCollapsed(section, in: tab)
         HStack(spacing: 6) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.secondary)
-                .disclosureRotation(!isCollapsed)
-                .frame(width: 10)
-            // Styled like a sidebar's section heading rather than a bar of its own.
+            // A sidebar's section heading: smaller than a row's name, lined up with the rows' leading
+            // edge, set off by room above it rather than a line. In the size of a row's name, behind a
+            // leading chevron and between the same lines as the rows, a heading read as one more
+            // (dimmed) repository at a glance.
             Text(verbatim: title)
-                .font(.subheadline.weight(.semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 6)
@@ -362,13 +360,22 @@ struct GroupHeader<Summary: View, Menu: View>: View {
                     .panelTooltip("Actions for \(title)")
                     .accessibilityLabel("Actions for \(title)")
             }
+            // At the end, as in a sidebar: under the pointer, and while folded so a folded group
+            // still looks it. Always laid out, so the summary doesn't move when it shows.
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.secondary)
+                .disclosureRotation(!isCollapsed)
+                .frame(width: 10)
+                .opacity(hovering || isCollapsed ? 1 : 0)
         }
-        .padding(.horizontal, 6)
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .panelHighlight(hovering, .quinary)
         .padding(.horizontal, 6)
-        .padding(.top, 6)
+        .padding(.top, 2)
         .contentShape(Rectangle())
         // Not animated: MenuBarExtra resizes its window in steps of its own, and an animated change
         // of the content's height left the panel the wrong size.

@@ -16,7 +16,7 @@ struct ServersPanel: View {
                 Spacer()
                 // Settings in the same place as the Repos tab's.
                 HStack(spacing: 2) {
-                    // Refresh is in the settings menu (and ⌘R); while it runs, this says so.
+                    // Refresh is in the ⋯ menu (and ⌘R); while it runs, this says so.
                     if model.isRefreshingByHand {
                         ProgressView().controlSize(.small).frame(width: 24, height: 22)
                     }
@@ -28,7 +28,8 @@ struct ServersPanel: View {
                         // margin: taller, it made this line taller than the Repos tab's, and the panel's
                         // content shifted between the tabs.
                         .frame(height: 22)
-                    PanelMenu("gearshape", help: "Settings") {
+                    // ⋯ like the Repos tab's, for this tab's options (see `SettingsMenu`).
+                    PanelMenu("ellipsis.circle", help: "Servers options") {
                         Button("Refresh") { model.refreshByHand() }
                             .keyboardShortcut("r", modifiers: .command)
                         Divider()
@@ -62,6 +63,8 @@ struct ServersPanel: View {
 
             PanelDivider()
 
+            // What's below the header slides in on a switch to this tab; the header, alike in both, stays.
+            VStack(alignment: .leading, spacing: 0) {
             if let error = model.lastError {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
@@ -75,6 +78,7 @@ struct ServersPanel: View {
                 .font(.caption)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+                .revealsGently()
                 PanelDivider()
             }
 
@@ -96,23 +100,20 @@ struct ServersPanel: View {
                 MenuPanelList(maxHeight: 520) {
                     // Inside the scroll view, so it can scroll to a row opened from Top consumers.
                     ScrollViewReader { proxy in
-                    // A faint inset line between rows and before each group, as in the Repos tab.
+                    // No lines between rows, only room before each group, as in the Repos tab.
                     VStack(spacing: 0) {
                         let items = model.stoppedServers.map(ServerItem.favorite) + model.visibleProcesses.map(ServerItem.process)
                         let sections = groups.sections(items) { groups.group(ofServer: $0.key, projectRoot: $0.projectRoot) }
                         ForEach(sections, id: \.id) { section in
                             if !section.isOnly {
                                 if section.id != sections.first?.id {
-                                    PanelDivider(subtle: true).padding(.top, 4)
+                                    Color.clear.frame(height: 14)
                                 }
                                 ServerGroupHeader(section: section, model: model)
                             }
                             if section.isOnly || !groups.isCollapsed(section.name, in: .servers) {
                                 VStack(spacing: 0) {
                                 ForEach(section.items) { item in
-                                    if item.id != section.items.first?.id {
-                                        PanelDivider(subtle: true)
-                                    }
                                     Group {
                                         switch item {
                                         case .favorite(let favorite): FavoriteRow(favorite: favorite, model: model)
@@ -137,6 +138,8 @@ struct ServersPanel: View {
                     }
                 }
             }
+            }
+            .slidesWithTab(.servers)
         }
         .frame(width: 460)
     }
@@ -413,16 +416,28 @@ struct FavoriteRow: View {
         HStack(spacing: 2) {
             if isBusy {
                 ProgressView().controlSize(.small).frame(width: 24, height: 22)
-            } else if hovering || isExpanded, favorite.launch != nil {
-                if !isFavorite {
-                    IconButton(systemName: "xmark", help: "Remove from list") { model.dismiss(favorite) }
+            } else {
+                // Both laid out, one faded out (as in `ProcessRow`), so the name isn't cut shorter when the
+                // buttons come in under the pointer.
+                let showsActions = (hovering || isExpanded) && favorite.launch != nil
+                ZStack(alignment: .trailing) {
+                    if let port = favorite.ports.first {
+                        Text(verbatim: ":\(port)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .fadesIn(!showsActions)
+                    }
+                    if favorite.launch != nil {
+                        HStack(spacing: 2) {
+                            if !isFavorite {
+                                IconButton(systemName: "xmark", help: "Remove from list") { model.dismiss(favorite) }
+                            }
+                            IconButton(systemName: "play.fill", help: "Start (or double-click the row)", hoverTint: .green) { model.start(favorite) }
+                                .accessibilityLabel("Start \(favorite.title)")
+                        }
+                        .fadesIn(showsActions)
+                    }
                 }
-                IconButton(systemName: "play.fill", help: "Start (or double-click the row)", hoverTint: .green) { model.start(favorite) }
-                    .accessibilityLabel("Start \(favorite.title)")
-            } else if let port = favorite.ports.first {
-                Text(verbatim: ":\(port)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
             }
         }
         .frame(height: 22)
@@ -563,7 +578,7 @@ struct ProcessRow: View {
                 Divider()
                 Menu("Open in") {
                     ForEach(Editor.installed) { editor in
-                        Button(editor.name) { editor.open(root) }
+                        AppMenuButton(editor.name, icon: editor.menuIcon) { editor.open(root) }
                     }
                 }
             }

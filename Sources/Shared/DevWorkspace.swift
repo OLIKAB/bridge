@@ -110,10 +110,35 @@ public enum DevWorkspace {
         if let folder, !folder.isEmpty, let app = app(atRoot: (path as NSString).appendingPathComponent(folder), repoRoot: path, webOnly: true) {
             return plan(folder, app)
         }
-        if let app = app(atRoot: path, repoRoot: path, webOnly: webOnly) { return plan(nil, app) }
+        let rootApp = app(atRoot: path, repoRoot: path, webOnly: webOnly)
+        if let rootApp, !lacksEntry(path) { return plan(nil, rootApp) }
         guard let found = appFolders(in: path, stopAtFirstLevel: true).first,
-              let app = app(atRoot: (path as NSString).appendingPathComponent(found.folder), repoRoot: path, webOnly: true) else { return nil }
+              let app = app(atRoot: (path as NSString).appendingPathComponent(found.folder), repoRoot: path, webOnly: true) else {
+            return rootApp.map { plan(nil, $0) }
+        }
         return plan(found.folder, app)
+    }
+
+    /// A root `package.json` whose dev server has nothing to serve there: a leftover Create React App shell
+    /// with the real app in a subfolder (`version1/`, a Vite app) failed with "Could not find a required file.
+    /// Name: index.html". Such a root gives way to an app in a subfolder; with none, it's still started, so
+    /// the error says what's missing. Only the frameworks whose entry files are fixed are checked.
+    private static func lacksEntry(_ path: String) -> Bool {
+        let fm = FileManager.default
+        func has(_ name: String) -> Bool { fm.fileExists(atPath: (path as NSString).appendingPathComponent(name)) }
+        guard let data = fm.contents(atPath: (path as NSString).appendingPathComponent("package.json")),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let scripts = json["scripts"] as? [String: Any],
+              let script = ["dev", "start", "serve"].lazy.compactMap({ scripts[$0] as? String }).first else { return false }
+        let words = script.split(separator: " ").map(String.init)
+        if words.contains("react-scripts") { return !has("public/index.html") || !has("src") }
+        if words.first == "vite", words.count == 1 || words[1] == "dev" || words[1].hasPrefix("-") {
+            return !has("index.html") && !["js", "mjs", "ts", "mts", "cjs"].contains { has("vite.config.\($0)") }
+        }
+        if words.first == "next", words.count > 1, words[1] == "dev" {
+            return !["app", "pages", "src/app", "src/pages"].contains(where: has)
+        }
+        return false
     }
 
     /// A build's output in the app's folder or one above it in the repository (a Cargo workspace keeps `target` at its root).

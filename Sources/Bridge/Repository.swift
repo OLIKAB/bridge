@@ -79,10 +79,19 @@ final class Repository: ObservableObject, Identifiable {
     /// The branch pull requests go into: the remote's HEAD, usually main.
     @Published private(set) var defaultBranch: String?
     /// The last failed command's message, shown until dismissed.
-    @Published var error: String?
+    @Published var error: String? {
+        didSet { if error != nil, oldValue == nil { errorShownAt = Date() } }
+    }
+    /// When the error line came up, so it settles in only then and not each time its row is built again
+    /// by the lazy list on scrolling back to it.
+    var errorShownAt = Date.distantPast
+    var errorJustShown: Bool { Date().timeIntervalSince(errorShownAt) < 0.5 }
     /// Writing a commit message failed because the agent's login is missing or ran out (`AgentLoginError`):
     /// the row offers to log in instead of showing the agent's error output.
     @Published var needsAgentLogin = false
+    /// A background session's prompt that Claude Code refused because the folder isn't trusted yet: the
+    /// row offers to trust it and start the session, instead of showing Claude Code's error.
+    @Published var untrustedPrompt: String?
     /// Bumped when a refresh finds something different (status, branches, line counts or the changed
     /// files on disk), so open views (diffs) know to reload.
     @Published private(set) var revision = 0

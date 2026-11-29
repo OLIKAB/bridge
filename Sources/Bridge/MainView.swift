@@ -348,12 +348,22 @@ private struct BarButton: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    @ViewBuilder private var glyph: some View {
-        if isBusy {
-            ProgressView().controlSize(.small).frame(width: 18)
-        } else {
-            Image(systemName: icon).font(.system(size: 14)).frame(width: 18).foregroundStyle(.secondary)
+    /// The symbol turns into the next one (`.replace.downUp`, as `IconButton`'s does) and gives way to the
+    /// spinner by a fade, so a button whose step changes after a click shows it changing.
+    private var glyph: some View {
+        ZStack {
+            Image(systemName: icon)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .contentTransition(.symbolEffect(.replace.downUp))
+                .opacity(isBusy ? 0 : 1)
+            if isBusy {
+                ProgressView().controlSize(.small).transition(.opacity)
+            }
         }
+        .frame(width: 18)
+        .animation(PanelMotion.arrive, value: icon)
+        .animation(PanelMotion.arrive, value: isBusy)
     }
 
     private var full: some View {
@@ -362,14 +372,20 @@ private struct BarButton: View {
                 VStack(alignment: .leading, spacing: 1) {
                     if let caption {
                         Text(verbatim: caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .contentTransition(.opacity)
                     }
                     HStack(spacing: 6) {
                         Text(verbatim: title).font(.system(.body, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                            .contentTransition(.opacity)
                         if let detail {
                             Text(verbatim: detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
                         }
                     }
                 }
+                // Text that changes with the step crossfades; only after a change of step, not on every
+                // "Last fetched" tick, which would keep it flickering.
+                .animation(PanelMotion.arrive, value: title)
                 Spacer(minLength: 4)
                 if showsChevron {
                     Image(systemName: "chevron.down").font(.caption).foregroundStyle(.tertiary)
@@ -405,36 +421,42 @@ private struct SyncButton: View {
     @ObservedObject var repo: Repository
     @State private var showPublish = false
 
-    var body: some View {
+    /// What the button shows and does in one state.
+    private struct Step {
+        var icon: String
+        var caption: String?
+        var title: String
+        var detail: String?
+        var isBusy = false
+        var action: () -> Void
+    }
+
+    private var step: Step {
         let status = repo.status
-        let remote = repo.remote ?? "remote"
-        Group {
-            if let activity = repo.activity {
-                BarButton(icon: "", caption: activity.rawValue, title: remote, isBusy: true, showsChevron: false) {}
-            } else if repo.remote == nil {
-                BarButton(icon: "icloud.and.arrow.up", title: "Publish repository", showsChevron: false) {
-                    showPublish = true
-                }
-                .panelPopover(isPresented: $showPublish, arrowEdge: .bottom) {
-                    PublishRepositoryForm(repo: repo) { showPublish = false }
-                }
-            } else if repo.canPublish {
-                BarButton(icon: "icloud.and.arrow.up", title: "Publish branch", showsChevron: false) {
-                    Task { await repo.push() }
-                }
-            } else if let status, status.behind > 0 {
-                BarButton(icon: "arrow.down", caption: lastFetched, title: titled("Pull"), detail: arrows(status), showsChevron: false) {
-                    Task { await repo.pull() }
-                }
-            } else if let status, status.ahead > 0 {
-                BarButton(icon: "arrow.up", caption: lastFetched, title: titled("Push"), detail: arrows(status), showsChevron: false) {
-                    Task { await repo.push() }
-                }
-            } else {
-                BarButton(icon: "arrow.triangle.2.circlepath", caption: lastFetched, title: titled("Fetch"), showsChevron: false) {
-                    Task { await repo.fetch() }
-                }
-            }
+        if let activity = repo.activity {
+            // The icon it had stays underneath the spinner, so it turns back from the same one.
+            return Step(icon: "arrow.triangle.2.circlepath", caption: activity.rawValue, title: repo.remote ?? "remote", isBusy: true) {}
+        } else if repo.remote == nil {
+            return Step(icon: "icloud.and.arrow.up", title: "Publish repository") { showPublish = true }
+        } else if repo.canPublish {
+            return Step(icon: "icloud.and.arrow.up", title: "Publish branch") { Task { await repo.push() } }
+        } else if let status, status.behind > 0 {
+            return Step(icon: "arrow.down", caption: lastFetched, title: titled("Pull"), detail: arrows(status)) { Task { await repo.pull() } }
+        } else if let status, status.ahead > 0 {
+            return Step(icon: "arrow.up", caption: lastFetched, title: titled("Push"), detail: arrows(status)) { Task { await repo.push() } }
+        } else {
+            return Step(icon: "arrow.triangle.2.circlepath", caption: lastFetched, title: titled("Fetch")) { Task { await repo.fetch() } }
+        }
+    }
+
+    var body: some View {
+        let step = step
+        // One button whatever the step, so it turns from one into the next (its symbol replaced, its
+        // text crossfaded) rather than being swapped for another button after every click.
+        BarButton(icon: step.icon, caption: step.caption, title: step.title, detail: step.detail,
+                  isBusy: step.isBusy, showsChevron: false, action: step.action)
+        .panelPopover(isPresented: $showPublish, arrowEdge: .bottom) {
+            PublishRepositoryForm(repo: repo) { showPublish = false }
         }
         .contextMenu {
             if repo.remote != nil {
@@ -600,7 +622,7 @@ private struct RepoSidebar: View {
                     Divider()
                     Menu("Open in") {
                         ForEach(Editor.installed) { editor in
-                            Button(editor.name) { editor.open(repo.path) }
+                            AppMenuButton(editor.name, icon: editor.menuIcon) { editor.open(repo.path) }
                         }
                     }
                     // Read when the menu opens, so the sidebar doesn't need to observe it.
@@ -834,6 +856,8 @@ private struct RepoView: View {
     }
 
     private var tab: RepoTab { state.tab }
+    /// Switches between Changes and History, for their slide (`slidesInSideways`).
+    @State private var tabArrivals = 0
 
     var body: some View {
         HSplitView {
@@ -858,9 +882,13 @@ private struct RepoView: View {
                 }
                 Divider()
                 // Both stay alive so switching tabs keeps each one's selection.
+                // The one switched to slides in from its segment's side, following the switch's lens, as
+                // the panel's tabs do.
                 ZStack {
-                    ChangesView(repo: repo).opacity(tab == .changes ? 1 : 0).allowsHitTesting(tab == .changes)
-                    HistoryView(repo: repo).opacity(tab == .history ? 1 : 0).allowsHitTesting(tab == .history)
+                    ChangesView(repo: repo).slidesInSideways(tabArrivals, from: .leading)
+                        .opacity(tab == .changes ? 1 : 0).allowsHitTesting(tab == .changes)
+                    HistoryView(repo: repo).slidesInSideways(tabArrivals, from: .trailing)
+                        .opacity(tab == .history ? 1 : 0).allowsHitTesting(tab == .history)
                 }
             }
             .frame(minWidth: widths.list, idealWidth: MainLayout.Widths.ideal(340, widths.list, widths.listMax), maxWidth: widths.listMax)
@@ -872,6 +900,8 @@ private struct RepoView: View {
                 case .history: HistoryDetail(repo: repo)
                 }
             }
+            .slidesInSideways(tabArrivals, from: tab == .changes ? .leading : .trailing)
+            .onChange(of: tab) { tabArrivals += 1 }
             .frame(minWidth: widths.detail, maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.detailMinWidth, widths.detail)
             .layoutPriority(1)
@@ -901,7 +931,7 @@ private struct RepoView: View {
     }
 }
 
-enum RepoTab: Hashable {
+enum RepoTab: String, Hashable {
     case changes, history
 }
 
@@ -909,7 +939,22 @@ enum RepoTab: Hashable {
 @MainActor
 final class ViewState: ObservableObject {
     /// Here rather than in the view, so History can send the user to Changes (after Undo commit).
-    @Published var tab = RepoTab.changes
+    /// The same for every repository, unlike the selections: someone going through History picks one
+    /// repository after another to look at, and was sent back to Changes on each.
+    @Published var tab = ViewState.currentTab {
+        didSet {
+            guard tab != oldValue, !Self.isSyncing else { return }
+            Self.currentTab = tab
+            Self.isSyncing = true
+            for state in Self.byRepo.values where state !== self { state.tab = tab }
+            Self.isSyncing = false
+        }
+    }
+    private static var isSyncing = false
+    /// The tab last picked, in any repository, kept between launches.
+    private static var currentTab = RepoTab(rawValue: UserDefaults.standard.string(forKey: "mainTab") ?? "") ?? .changes {
+        didSet { UserDefaults.standard.set(currentTab.rawValue, forKey: "mainTab") }
+    }
     @Published var files: Set<String> = []
     @Published var commit: Commit?
     @Published var commitFile: String?

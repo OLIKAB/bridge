@@ -74,10 +74,55 @@ public struct Editor: Identifiable {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId).map { NSWorkspace.shared.icon(forFile: $0.path) }
     }
 
+    /// The app's icon at a menu item's size (`AppIcon.menu`).
+    @MainActor public var menuIcon: NSImage? { AppIcon.menu(bundleId: bundleId) }
+
     public func open(_ path: String) {
         if isTerminal { return DevWorkspace.openTerminal(path, in: Terminals.all.first { $0.bundleId == bundleId }) }
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else { return }
         NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+}
+
+/// Icons in menus are kept for picking an app ("Open in", the agent and terminal pickers), where the
+/// app's own icon is found faster than its name. Other menu items stay text: an SF Symbol on every line,
+/// as macOS 26 put on its own menus, gives actions with no natural symbol arbitrary ones and makes the
+/// words slower to scan.
+public enum AppIcon {
+    @MainActor private static var cache: [String: NSImage] = [:]
+
+    /// The installed app's icon at 16 pt, as menu items show icons; nil when it isn't installed.
+    /// Cached, as menus are built with the rows they belong to.
+    @MainActor public static func menu(bundleId: String) -> NSImage? {
+        if let icon = cache[bundleId] { return icon }
+        guard let url = InstalledApps.url(for: bundleId) else { return nil }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icon.size = NSSize(width: 16, height: 16)
+        cache[bundleId] = icon
+        return icon
+    }
+}
+
+/// A menu item that picks an app, with the app's icon before its name (`AppIcon`).
+public struct AppMenuButton: View {
+    let title: String
+    let icon: NSImage?
+    let action: () -> Void
+
+    public init(_ title: String, icon: NSImage?, action: @escaping () -> Void) {
+        self.title = title
+        self.icon = icon
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            if let icon {
+                Label { Text(verbatim: title) } icon: { Image(nsImage: icon) }
+            } else {
+                Text(verbatim: title)
+            }
+        }
     }
 }
 
@@ -86,10 +131,11 @@ public enum EditorMenu {
     private final class Item: NSMenuItem {
         private let handler: () -> Void
 
-        init(_ title: String, handler: @escaping () -> Void) {
+        init(_ title: String, image: NSImage? = nil, handler: @escaping () -> Void) {
             self.handler = handler
             super.init(title: title, action: #selector(run), keyEquivalent: "")
             target = self
+            self.image = image
         }
 
         required init(coder: NSCoder) { fatalError() }
@@ -103,7 +149,7 @@ public enum EditorMenu {
         var isFolder: ObjCBool = false
         FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
         for editor in isFolder.boolValue ? Editor.installed : Editor.forFiles {
-            menu.addItem(Item("Open in \(editor.name)") { editor.open(path) })
+            menu.addItem(Item("Open in \(editor.name)", image: editor.menuIcon) { editor.open(path) })
         }
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }

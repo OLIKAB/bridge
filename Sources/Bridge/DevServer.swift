@@ -463,6 +463,9 @@ struct StartFailure: Equatable {
         case needsBuild
         /// It wanted to ask something or draw a full-screen screen, which a log file can't do.
         case needsTerminal
+        /// The dev server found none of the app's own files where it ran (Create React App's "Could not find
+        /// a required file. Name: index.html"): the command runs in the wrong folder, usually one above the app.
+        case wrongFolder
     }
 
     let kind: Kind
@@ -492,6 +495,9 @@ struct StartFailure: Equatable {
         if lower.contains("could not find a production build") || lower.contains("run `next build`")
             || lower.range(of: #"cannot find module '[^']*/(dist|build|\.output|out|lib)/"#, options: .regularExpression) != nil {
             return (.needsBuild, "Needs a build")
+        }
+        if lower.contains("could not find a required file") {
+            return (.wrongFolder, "App files not found")
         }
         // Its input is /dev/null: Python's input() hits EOF, curses and docker -it find no terminal.
         if lower.contains("not a tty") || lower.contains("inappropriate ioctl for device") || lower.contains("eoferror: eof when reading a line")

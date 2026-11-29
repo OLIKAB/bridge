@@ -261,12 +261,19 @@ struct UsageBreakdown: View {
                         .opacity(selected == nil || selected?.id == slice.id ? 1 : 0.45)
                     }
                     .chartLegend(.hidden)
+                    // A switch between Memory and CPU turns the donut into the other one's shares, so it's
+                    // seen who weighs more in which; the scan every few seconds and a pointed-at slice
+                    // change it at once. Only the donut, a fixed size: the legend can have another number
+                    // of rows, and the panel's height is never animated.
+                    .animation(PanelMotion.disclose, value: metric)
                     .chartAngleSelection(value: $selectedAngle)
                     .chartBackground { _ in
                         VStack(spacing: 0) {
                             Text(verbatim: format(selected?.value ?? total))
                                 .font(.system(.caption, design: .rounded, weight: .semibold))
                                 .monospacedDigit()
+                                .contentTransition(.numericText())
+                                .animation(PanelMotion.disclose, value: metric)
                             if let selected {
                                 Text(verbatim: "\(String(Int((selected.value / total * 100).rounded())))%")
                                     .font(.system(size: 9))
@@ -305,6 +312,8 @@ struct UsageBreakdown: View {
             Text(verbatim: "\(String(Int((slice.value / total * 100).rounded())))%")
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+                .animation(PanelMotion.disclose, value: metric)
                 .frame(width: 30, alignment: .trailing)
         }
         .font(.caption)

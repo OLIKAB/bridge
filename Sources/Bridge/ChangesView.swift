@@ -122,7 +122,7 @@ struct ChangesView: View {
         Divider()
         if selected.count == 1, let file = selected.first {
             ForEach(Editor.forFiles) { editor in
-                Button("Open in \(editor.name)") { editor.open(repo.absolutePath(file.path)) }
+                AppMenuButton("Open in \(editor.name)", icon: editor.menuIcon) { editor.open(repo.absolutePath(file.path)) }
             }
             Button("Show in Finder") { repo.reveal(file.path) }
             Button("Copy path") {
@@ -441,7 +441,7 @@ private struct NoSelection: View {
                 if let first = Editor.installed.first(where: { $0.name != "Finder" }) {
                     Menu("Open in \(first.name)") {
                         ForEach(Editor.installed) { editor in
-                            Button("Open in \(editor.name)") { editor.open(repo.path) }
+                            AppMenuButton("Open in \(editor.name)", icon: editor.menuIcon) { editor.open(repo.path) }
                         }
                     } primaryAction: {
                         first.open(repo.path)

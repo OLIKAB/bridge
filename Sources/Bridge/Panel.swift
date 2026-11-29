@@ -25,12 +25,15 @@ final class PanelState: ObservableObject {
             // The other tab is built anew; content in it that would fade in on a click shows at once.
             if newValue != tab {
                 PanelMotion.revealsInstantly()
+                switchedAt = Date()
                 // The tab going away stays built, hidden; a field in it mustn't keep taking the typing.
                 window?.makeFirstResponder(nil)
             }
         }
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "panelTab") }
     }
+    /// When the tab last changed, for a tab built by the switch (`slidesWithTab`).
+    var switchedAt: Date?
     /// The panel's window, once it has been shown. MenuBarExtra has no API to tell whether it's open.
     weak var window: NSWindow? {
         didSet {
@@ -215,6 +218,39 @@ private struct TabStack: Layout {
             let origin = isShown ? bounds.origin : CGPoint(x: bounds.minX + 4000, y: bounds.minY)
             subview.place(at: origin, proposal: proposal)
         }
+    }
+}
+
+extension View {
+    /// A tab's content, sliding in from its segment's side when the open panel switches to it
+    /// (`slidesInSideways`): Repos from the left, Servers from the right, the way the lens moves.
+    /// Not when the panel opens on it. Received rather than observed, so nothing else in
+    /// `PanelState` redraws the tab.
+    func slidesWithTab(_ tab: PanelTab) -> some View {
+        modifier(TabArrival(tab: tab))
+    }
+}
+
+private struct TabArrival: ViewModifier {
+    let tab: PanelTab
+    @State private var arrivals = 0
+
+    func body(content: Content) -> some View {
+        let edge: HorizontalEdge = PanelTab.allCases.first == tab ? .leading : .trailing
+        content
+            .slidesInSideways(arrivals, from: edge)
+            // `$tab` sends the new value as it's set.
+            .onReceive(PanelState.shared.$tab.dropFirst().removeDuplicates()) { shown in
+                if shown == tab, PanelState.shared.window?.isVisible == true { arrivals += 1 }
+            }
+            // A tab first shown by a switch is built by it, too late to receive it.
+            .onAppear {
+                let state = PanelState.shared
+                if state.tab == tab, state.window?.isVisible == true,
+                   let switched = state.switchedAt, Date().timeIntervalSince(switched) < 0.3 {
+                    arrivals += 1
+                }
+            }
     }
 }
 

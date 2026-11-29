@@ -368,7 +368,7 @@ private struct CommitDetail: View {
                     if let file = files.first(where: { ids.contains($0.id) }) {
                         if file.kind != .deleted {
                             ForEach(Editor.forFiles) { editor in
-                                Button("Open in \(editor.name)") { editor.open(repo.absolutePath(file.path)) }
+                                AppMenuButton("Open in \(editor.name)", icon: editor.menuIcon) { editor.open(repo.absolutePath(file.path)) }
                             }
                             Button("Show in Finder") { repo.reveal(file.path) }
                         }

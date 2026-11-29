@@ -269,6 +269,24 @@ final class BackgroundClaude: ObservableObject {
         return error
     }
 
+    /// Starts a session from a repository's row, where a failure shows: a folder Claude Code doesn't
+    /// trust yet as the offer to trust it (`Repository.untrustedPrompt`), anything else as the row's error.
+    /// Only a failure is set, so a start doesn't clear a git error still showing there.
+    func start(_ prompt: String, in repo: Repository) async {
+        guard let error = await start(prompt, in: repo.path) else { return }
+        if Claude.isUntrustedWorkspace(error) { repo.untrustedPrompt = prompt } else { repo.error = error }
+    }
+
+    /// Marks the folder as trusted in Claude Code's config, as accepting its trust prompt would, then starts.
+    func trustAndStart(_ prompt: String, in path: String) async -> String? {
+        do {
+            try Claude.trust(path)
+        } catch {
+            return "Couldn't mark the folder as trusted in Claude Code's config (\(error.localizedDescription)). Run `claude` in it once and accept the prompt."
+        }
+        return await start(prompt, in: path)
+    }
+
     /// Sends an answer as the session's next message. Claude Code has no way to type into a session
     /// that's running in the background, so it's stopped and then resumed in the background with the
     /// answer; it keeps its id and conversation. Resuming one that's still running would start a copy

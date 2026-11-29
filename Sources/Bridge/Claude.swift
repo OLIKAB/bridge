@@ -6,6 +6,43 @@ import SwiftUI
 /// What any coding agent can do goes through `CodingAgents.current` instead (see `Agent`).
 enum Claude {
     static var executable: String? { CodingAgents.claudeCode.executable(path: Git.environment["PATH"] ?? "") }
+
+    /// `claude --bg` refuses a folder whose workspace trust prompt was never accepted, and the prompt only
+    /// shows in an interactive session, so a background start in a repository never opened with `claude`
+    /// failed with "Workspace not trusted. Run `claude` in … once and accept the trust prompt".
+    static func isUntrustedWorkspace(_ error: String?) -> Bool {
+        error?.contains("Workspace not trusted") == true
+    }
+
+    /// Records the answer the trust prompt would: `hasTrustDialogAccepted` on the folder's entry in Claude
+    /// Code's config (`~/.claude.json`, or under `CLAUDE_CONFIG_DIR`). Only after the user said so with a
+    /// click that names what it means. Claude Code rewrites that file often, so it's read again right before
+    /// writing and the change made over if it moved meanwhile, and written in one rename, never in place.
+    static func trust(_ path: String) throws {
+        let configDirectory = Git.environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let url = configDirectory.appendingPathComponent(".claude.json")
+        // Claude Code keys projects by the folder's real path, as its working directory reports it.
+        let key = realpath(path, nil).map { pointer in defer { free(pointer) }; return String(cString: pointer) } ?? path
+        for _ in 0..<5 {
+            let original = (try? Data(contentsOf: url)) ?? Data("{}".utf8)
+            guard var config = try JSONSerialization.jsonObject(with: original) as? [String: Any] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            var projects = config["projects"] as? [String: Any] ?? [:]
+            var project = projects[key] as? [String: Any] ?? [:]
+            if project["hasTrustDialogAccepted"] as? Bool == true { return }
+            project["hasTrustDialogAccepted"] = true
+            projects[key] = project
+            config["projects"] = projects
+            let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .withoutEscapingSlashes])
+            guard (try? Data(contentsOf: url)) ?? Data("{}".utf8) == original else { continue }
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return
+        }
+        throw CocoaError(.fileWriteUnknown)
+    }
 }
 
 /// What the panels need to know about the coding agent in use, as plain values, so rows can be handed
