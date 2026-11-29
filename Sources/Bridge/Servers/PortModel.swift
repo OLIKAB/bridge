@@ -26,6 +26,11 @@ final class PortModel: ObservableObject {
     @Published var showTopConsumers = UserDefaults.standard.object(forKey: "servers.showTopConsumers") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showTopConsumers, forKey: "servers.showTopConsumers") }
     }
+    /// Rows ordered by memory, most first, for "who's using it all", instead of favorites first and then
+    /// by port. Off by default, as rows that change places on every scan are hard to click.
+    @Published var sortByMemory = UserDefaults.standard.bool(forKey: "servers.sortByMemory") {
+        didSet { UserDefaults.standard.set(sortByMemory, forKey: "servers.sortByMemory") }
+    }
     @Published var runInBackground = UserDefaults.standard.bool(forKey: "servers.runInBackground") {
         didSet { UserDefaults.standard.set(runInBackground, forKey: "servers.runInBackground") }
     }
@@ -85,6 +90,12 @@ final class PortModel: ObservableObject {
 
     var visibleProcesses: [ListeningProcess] {
         let visible = showAll ? processes : processes.filter { !$0.isSystem }
+        if sortByMemory {
+            // Ties by port, so equal rows (two at 0 MB, Docker's containers) keep their places.
+            return visible.sorted {
+                ($0.memory ?? 0, -($0.ports.first ?? 0)) > ($1.memory ?? 0, -($1.ports.first ?? 0))
+            }
+        }
         let favoriteKeys = Set(favorites.map(\.key))
         // Stable partition: favorites first, otherwise sorted by port.
         return visible.filter { favoriteKeys.contains($0.favoriteKey) } + visible.filter { !favoriteKeys.contains($0.favoriteKey) }
@@ -282,7 +293,8 @@ final class PortModel: ObservableObject {
         }
         // A dev server that isn't a favorite is remembered with how to start it, read before it's stopped
         // (the plan walks its live process tree), so it can be started again from its row.
-        let remember = !process.isSystem && !isFavorite(process)
+        // Not a coding agent's session: it isn't a server to start again, and its row would say so.
+        let remember = !process.isSystem && !isFavorite(process) && ProcessIdentity.agent(running: process) == nil
         if let container = process.container {
             if remember { rememberStopped(Favorite(process: process, plan: .docker(container: container))) }
             Task.detached {

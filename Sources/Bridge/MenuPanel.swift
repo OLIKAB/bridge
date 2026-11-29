@@ -778,7 +778,7 @@ private struct RepoRow: View {
         }
     }
 
-    /// What's being committed, as the commit field's placeholder: "16 changes · +357 −1".
+    /// What's being committed, as the commit field's placeholder: "16 changes, +357 −1".
     /// Short, as "Write with Claude" shares the empty field with it. Empty while Claude writes, which the
     /// field then says itself. The status line isn't shown beside the field.
     private var commitPlaceholder: String {
@@ -786,7 +786,7 @@ private struct RepoRow: View {
         let files = repo.status?.files.count ?? 0
         var text = files == 1 ? "1 change" : "\(files) changes"
         if let stats = repo.lineStats, stats.added + stats.removed > 0 {
-            text += " · +\(stats.added) −\(stats.removed)"
+            text += ", +\(stats.added) −\(stats.removed)"
         }
         return text
     }
@@ -796,7 +796,7 @@ private struct RepoRow: View {
         var parts = [summary]
         if let stats = repo.lineStats, stats.added + stats.removed > 0 { parts.append("+\(stats.added) −\(stats.removed) lines") }
         if let folder = repo.folderNameIfDifferent { parts.append("folder \(folder)") }
-        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// Empty when nothing is going on: "Up to date" said nothing the dimmed row didn't.
@@ -814,13 +814,13 @@ private struct RepoRow: View {
             let label = "\(repo.host?.changeRequestShort ?? "PR") \(repo.host?.numberPrefix ?? "#")\(pr.number)"
             parts.append(pr.isDraft ? "Draft \(label)" : label)
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
-    /// The open row's line when nothing is going on: "Up to date on main · fetched 5 min ago".
+    /// The open row's line when nothing is going on: "Up to date on main, fetched 5 min ago".
     private var quietLine: String {
         var text = repo.remote == nil ? "Local only, on \(repo.currentBranch)" : "Up to date on \(repo.currentBranch)"
-        if let fetched = repo.lastFetched { text += " · fetched \(fetched.relative)" }
+        if let fetched = repo.lastFetched { text += ", fetched \(fetched.relative)" }
         return text
     }
 
@@ -1681,7 +1681,7 @@ private struct ClaudeWrites: ViewModifier {
 
     func body(content: Content) -> some View {
         // Inside the field's border, at its end, only while the field is empty, so it never runs into
-        // typed text; the placeholder there is short ("3 changes · +12 −4").
+        // typed text; the placeholder there is short ("3 changes, +12 −4").
         content
             .overlay(alignment: .leading) {
                 if isWriting && isEmpty {

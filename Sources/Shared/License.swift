@@ -33,7 +33,7 @@ public enum License {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
             .credits: credits,
-            NSApplication.AboutPanelOptionKey(rawValue: "Copyright"): "© 2026 OLIKAB · MIT License",
+            NSApplication.AboutPanelOptionKey(rawValue: "Copyright"): "© 2026 OLIKAB, MIT License",
         ])
     }
 }

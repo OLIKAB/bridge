@@ -172,6 +172,7 @@ public struct IconButton: View {
     let action: () -> Void
 
     @State private var hovering = false
+    @Environment(\.iconButtonsAreGlass) private var isGlass
 
     public init(systemName: String, help: String, hoverTint: Color = .primary, isActive: Bool = false, action: @escaping () -> Void) {
         self.systemName = systemName
@@ -190,8 +191,33 @@ public struct IconButton: View {
 
     /// An icon button with no bezel at rest and the panels' shared fill under the pointer and while
     /// pressed (`PanelButtonStyle`); the glyph takes `hoverTint`. A highlighted one keeps the tint.
+    /// Under `iconButtonsAreGlass`, a glass button as tall as a field (`fieldRowButton`).
     public var body: some View {
+        if isGlass {
+            Button(action: action) { glyph.foregroundStyle(isHighlighted ? AnyShapeStyle(hoverTint) : AnyShapeStyle(.primary)) }
+                .fieldRowButton()
+                .panelTooltip(help)
+                .accessibilityLabel(String(help.split(separator: "\n").first ?? Substring(help)))
+        } else {
+            plain
+        }
+    }
+
+    private var plain: some View {
         Button(action: action) {
+            glyph
+                .foregroundStyle(hovering || isHighlighted ? AnyShapeStyle(hoverTint) : isActive ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.panel)
+        .onHover { hovering = $0 }
+        .panelTooltip(help)
+        // An icon has no words for VoiceOver; the tooltip's first line says what the button does.
+        .accessibilityLabel(String(help.split(separator: "\n").first ?? Substring(help)))
+    }
+
+    private var glyph: some View {
             Group {
                 if let image {
                     // App icons have a margin around the artwork, so they need more room than a glyph.
@@ -213,16 +239,14 @@ public struct IconButton: View {
                         .animation(PanelMotion.arrive, value: systemName)
                 }
             }
-                .foregroundStyle(hovering || isHighlighted ? AnyShapeStyle(hoverTint) : isActive ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .frame(width: 24, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.panel)
-        .onHover { hovering = $0 }
-        .panelTooltip(help)
-        // An icon has no words for VoiceOver; the tooltip's first line says what the button does.
-        .accessibilityLabel(String(help.split(separator: "\n").first ?? Substring(help)))
     }
+}
+
+public extension EnvironmentValues {
+    /// `IconButton`s as glass buttons, for a toolbar where they stand beside switches (`PanelToggleBar`)
+    /// and must look like buttons that run something, as the panel's prompt line does with its terminal
+    /// and send buttons. Elsewhere they're bare icons in rows and headers.
+    @Entry var iconButtonsAreGlass = false
 }
 
 public enum Logo {

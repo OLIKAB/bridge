@@ -234,18 +234,20 @@ private struct TopBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // ⌃⌘S as in Finder and Mail. Without the sidebar the window's traffic lights sit on this bar.
-            Toggle(isOn: $showsSidebar) {
-                Image(systemName: "sidebar.left")
-            }
-            .toggleStyle(.panel)
-            .keyboardShortcut("s", modifiers: [.control, .command])
-            .panelTooltip(showsSidebar ? "Hide repositories (⌃⌘S)" : "Show repositories (⌃⌘S)")
-            .accessibilityLabel("Repositories")
-            // On glass, as the sidebar button in macOS 26's own toolbars.
-            .padding(2)
-            .glassCapsule()
+            // Shows or hides a pane: a switch, the panel's (`PanelToggleBar`), as every on/off is.
+            PanelToggleBar([PanelToggleItem(systemImage: "sidebar.left", name: "Repositories\n⌃⌘S", isOn: $showsSidebar)])
+                .controlSize(.regular)
+                .fixedSize()
+                .background {
+                    // ⌃⌘S as in Finder and Mail; a segment can't carry a shortcut, so an invisible button does.
+                    Button("Repositories") { showsSidebar.toggle() }
+                        .keyboardShortcut("s", modifiers: [.control, .command])
+                        .frame(width: 0, height: 0)
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                }
             // Clear of the traffic lights, with the gap Finder leaves before its own sidebar button.
+            // Without the sidebar the window's traffic lights sit on this bar.
             .padding(.leading, showsSidebar ? 10 : 86)
             .padding(.trailing, 4)
             Divider()
@@ -263,7 +265,13 @@ private struct TopBar: View {
                 Divider()
             }
             Spacer()
-            HStack(spacing: 2) {
+            // As the panel's prompt line: the switches in a tray of their own, then the buttons that do
+            // something, each glass. One capsule of bare icons mixed the two, so a switch looked like a
+            // button and a button like a switch.
+            HStack(spacing: 8) {
+                PanelToggleBar(toggleItems)
+                    .controlSize(.regular)
+                    .fixedSize()
                 ServerControls(repo: repo)
                 IconButton(systemName: "chevron.left.forwardslash.chevron.right", help: "Open in editor") {
                     EditorMenu.show(for: repo.path)
@@ -287,19 +295,8 @@ private struct TopBar: View {
                         }
                     }
                 }
-                // Shows or hides a pane: a switch, so it looks like one (on in the accent color).
-                Toggle(isOn: $showNotes) {
-                    Image(systemName: "note.text")
-                }
-                .toggleStyle(.panel)
-                .panelTooltip(showNotes ? "Hide notes" : "Show notes")
-                .accessibilityLabel("Notes")
             }
-            // One glass capsule around the icons, as macOS 26 groups a toolbar's items; each icon
-            // keeps its own hover and press, as the items in those groups do.
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .glassCapsule()
+            .environment(\.iconButtonsAreGlass, true)
             .repoPopovers($popover, repo: repo)
             .padding(.horizontal, 10)
             // The icons keep their room; the wide buttons on the left give way first.
@@ -313,6 +310,19 @@ private struct TopBar: View {
         } message: {
             Text(verbatim: repo.error ?? "")
         }
+    }
+
+    /// Chrome for the agent, as in the panel's prompt line, and the notes pane.
+    private var toggleItems: [PanelToggleItem] {
+        var items: [PanelToggleItem] = []
+        if agent.info.can(.browser) {
+            let name = "Start \(agent.info.name) with Chrome"
+            // Chrome's logo in color while on, grey while off, like the symbols beside it.
+            let image = Logo.chrome.map { agentWithBrowser ? $0 : $0.grayscale } ?? NSImage(systemSymbolName: "globe", accessibilityDescription: name) ?? NSImage()
+            items.append(PanelToggleItem(image.sized(16), name: name, isOn: $agentWithBrowser))
+        }
+        items.append(PanelToggleItem(systemImage: "note.text", name: "Notes", isOn: $showNotes))
+        return items
     }
 }
 
@@ -671,7 +681,7 @@ private struct SidebarRow: View {
     var body: some View {
         RepoRowLine(repo: repo, store: store, options: options, sessions: sessions, isStartingSession: isStartingSession,
                     isActive: hovering || popover != nil, isSelected: isSelected, atLeadingEdge: atLeadingEdge,
-                    popover: $popover, editStart: { popover = .startCommand })
+                    popover: $popover, buttonsCoverName: true, editStart: { popover = .startCommand })
             .repoPopovers($popover, repo: repo, arrowEdge: .trailing)
             // The panel's row margins inside the row rather than the list's insets around it, so the
             // whole row takes the hover, gaps between rows included, as in the panel: with the list's

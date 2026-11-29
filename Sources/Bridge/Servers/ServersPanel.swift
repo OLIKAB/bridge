@@ -33,12 +33,13 @@ struct ServersPanel: View {
                         Button("Refresh") { model.refreshByHand() }
                             .keyboardShortcut("r", modifiers: .command)
                         Divider()
-                        // One switch for the graphs and the top consumers both. It's on while either is, so
-                        // settings saved from when they were two switches still show as they are.
+                        // The graphs. On while either old setting is (graphs, top consumers), so settings
+                        // saved from when they were two switches still show as they are.
                         Toggle("Show usage", isOn: Binding(
                             get: { model.showUsageGraphs || model.showTopConsumers },
                             set: { model.showUsageGraphs = $0; model.showTopConsumers = $0 }
                         ))
+                        Toggle("Sort by memory", isOn: $model.sortByMemory)
                         Toggle("Show in groups", isOn: $groups.showsGroups)
                         Divider()
                         // One settings page for both tabs, in the Repos tab (`SettingsPage`).
@@ -83,14 +84,7 @@ struct ServersPanel: View {
             }
 
             if model.usageHistory.count > 1 && (model.showUsageGraphs || model.showTopConsumers) {
-                UsageHeader(
-                    samples: model.usageHistory,
-                    processes: model.processes.filter { !$0.isSystem },
-                    strain: model.strain,
-                    showGraphs: model.showUsageGraphs,
-                    showBreakdown: model.showTopConsumers,
-                    onSelect: reveal
-                )
+                UsageHeader(samples: model.usageHistory)
                 PanelDivider()
             }
 
@@ -98,11 +92,10 @@ struct ServersPanel: View {
                 emptyState
             } else {
                 MenuPanelList(maxHeight: 520) {
-                    // Inside the scroll view, so it can scroll to a row opened from Top consumers.
-                    ScrollViewReader { proxy in
                     // No lines between rows, only room before each group, as in the Repos tab.
                     VStack(spacing: 0) {
-                        let items = model.stoppedServers.map(ServerItem.favorite) + model.visibleProcesses.map(ServerItem.process)
+                        let (agents, servers) = Self.agentSessions(in: model.visibleProcesses)
+                        let items = model.stoppedServers.map(ServerItem.favorite) + servers.map(ServerItem.process)
                         let sections = groups.sections(items) { groups.group(ofServer: $0.key, projectRoot: $0.projectRoot) }
                         ForEach(sections, id: \.id) { section in
                             if !section.isOnly {
@@ -127,15 +120,15 @@ struct ServersPanel: View {
                                 .revealsGently()
                             }
                         }
-                    }
-                    .padding(.vertical, 6)
-                    .onReceive(expansion.$revealCount.dropFirst()) { _ in
-                        // After the opened row is laid out, as `onChange` came.
-                        DispatchQueue.main.async {
-                            if let id = expansion.id { proxy.scrollTo(id, anchor: .center) }
+                        // After the servers, set apart like a group, without a header: the row says what it is.
+                        ForEach(agents, id: \.agent.id) { entry in
+                            if !items.isEmpty {
+                                Color.clear.frame(height: 14)
+                            }
+                            AgentSessionsRow(agent: entry.agent, sessions: entry.sessions, model: model)
                         }
                     }
-                    }
+                    .padding(.vertical, 6)
                 }
             }
             }
@@ -144,14 +137,25 @@ struct ServersPanel: View {
         .frame(width: 460)
     }
 
-    /// A process clicked in Top consumers: unfold its group if it's folded away, open its row, scroll to it.
-    private func reveal(_ id: String) {
-        guard let process = model.processes.first(where: { $0.id == id }) else { return }
-        let group = groups.group(ofServer: process.favoriteKey, projectRoot: process.projectRoot)
-        if groups.showsGroups, groups.isCollapsed(group, in: .servers) {
-            groups.toggleCollapsed(group, in: .servers)
+    /// A coding agent's sessions, apart from the servers. They aren't servers: Claude Code listens on a
+    /// port the system picks for its browser link, so each session was a row of its own with nothing to
+    /// say but that port, three alike for three sessions. They're one row per agent instead, at the end.
+    private static func agentSessions(in processes: [ListeningProcess])
+        -> (agents: [(agent: any CodingAgent, sessions: [ListeningProcess])], servers: [ListeningProcess]) {
+        var agents: [(agent: any CodingAgent, sessions: [ListeningProcess])] = []
+        var servers: [ListeningProcess] = []
+        for process in processes {
+            if let agent = ProcessIdentity.agent(running: process) {
+                if let index = agents.firstIndex(where: { $0.agent.id == agent.id }) {
+                    agents[index].sessions.append(process)
+                } else {
+                    agents.append((agent, [process]))
+                }
+            } else {
+                servers.append(process)
+            }
         }
-        expansion.reveal(id)
+        return (agents, servers)
     }
 
     /// Says whether there's really nothing, or only system processes that are hidden, with a way to show them.
@@ -297,17 +301,8 @@ final class ExpandedServer: ObservableObject {
         rows[id] = row
         return row
     }
-    /// Bumped to scroll to `id`, for a row opened from elsewhere (a process in Top consumers).
-    @Published private(set) var revealCount = 0
-
     func toggle(_ id: String) {
         self.id = self.id == id ? nil : id
-    }
-
-    /// Opens the row and asks the list to scroll to it.
-    func reveal(_ id: String) {
-        self.id = id
-        revealCount += 1
     }
 }
 
@@ -483,6 +478,8 @@ struct ProcessRow: View {
     let isFavorite: Bool
     let isBusy: Bool
     let runsInBackground: Bool
+    /// Busy for a minute or growing in memory (`UsageStrain`), which turns its figure orange.
+    let strain: UsageStrain
     /// Whether this row is open (see `ExpandedServer.Row`).
     @ObservedObject private var rowState: ExpandedServer.Row
     private var expansion: ExpandedServer { .shared }
@@ -498,6 +495,7 @@ struct ProcessRow: View {
         self.model = model
         isFavorite = model.isFavorite(process)
         isBusy = model.busy.contains(process.id)
+        strain = model.strain[process.id] ?? []
         runsInBackground = model.runInBackground
         rowState = ExpandedServer.shared.row(process.id)
         _glow = State(initialValue: model.justStartedListening(process) ? 1 : 0)
@@ -553,7 +551,7 @@ struct ProcessRow: View {
         // Same as a repository row: the folder lives behind a right-click instead of a button.
         .contextMenu {
             // Opening and copying the address are expected on the row itself, not only on the link.
-            if let port = process.ports.first, let url = URL(string: "http://localhost:\(port)") {
+            if let port = process.chosenPorts.first, let url = URL(string: "http://localhost:\(port)") {
                 Button("Open localhost:\(String(port))") { NSWorkspace.shared.open(url) }
                 Button("Copy localhost:\(String(port))") {
                     NSPasteboard.general.clearContents()
@@ -590,26 +588,36 @@ struct ProcessRow: View {
             LeadingStar(isFavorite: isFavorite, isShown: atLeadingEdge) {
                 model.toggleFavorite(process)
             }
+            // Named and marked as in the usage breakdown (`ProcessIdentity`), so a line clicked there
+            // opens a row that says the same. Every row has a mark, a grey terminal at the least, so
+            // the names line up.
+            let identity = ProcessIdentity(process)
             HStack(spacing: 6) {
-                if let framework = process.framework {
-                    FrameworkLogo(framework: framework, size: 14)
-                        .opacity(isQuiet ? 0.5 : 1)
-                }
-                Text(verbatim: process.title)
+                ProcessMark(mark: identity.mark)
+                    .opacity(isQuiet ? 0.5 : 1)
+                Text(verbatim: identity.name)
                     .font(.system(.body, weight: .semibold))
                     .foregroundStyle(isQuiet ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .layoutPriority(1)
+                if let place = identity.place {
+                    Text(verbatim: place)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
         }
     }
 
-    /// Its port in grey, and CPU or memory only when they're high enough to need a look.
+    /// Its memory and port in grey, CPU only when it's high, orange or red when something needs a look.
     private var badges: some View {
         HStack(spacing: 10) {
-            UsageWarning(process: process)
-            if let port = process.ports.first {
-                let text = process.ports.count > 1 ? ":\(port) +\(process.ports.count - 1)" : ":\(port)"
+            UsageFigures(process: process, strain: strain)
+            let ports = process.chosenPorts
+            if let port = ports.first {
+                let text = ports.count > 1 ? ":\(port) +\(ports.count - 1)" : ":\(port)"
                 Text(verbatim: text)
                     // The moment it can be opened: the port lights up green once and settles to grey,
                     // so a server started and left to boot says when it's ready without being watched.
@@ -639,7 +647,7 @@ struct ProcessRow: View {
     /// the resting badges, so the row keeps its height when these take their place.
     private var actions: some View {
         HStack(spacing: 2) {
-            if let port = process.ports.first {
+            if let port = process.chosenPorts.first {
                 PortLink(port: port)
                     .padding(.trailing, 4)
             }
@@ -679,7 +687,8 @@ struct ProcessRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            if process.ports.count > 1 {
+            // Every port here, the random ones the top line leaves out included.
+            if process.ports.count > 1 || process.chosenPorts.isEmpty {
                 HStack(spacing: 10) {
                     ForEach(process.ports, id: \.self) { PortLink(port: $0) }
                 }
@@ -702,7 +711,7 @@ struct ProcessRow: View {
             process.memoryText,
         ]
         .compactMap { $0 }
-        .joined(separator: " · ")
+        .joined(separator: ", ")
     }
 
     private var restartHelp: String {
@@ -742,24 +751,27 @@ struct PortLink: View {
     }
 }
 
-/// CPU or memory in a resting row, only when it's high: orange from 30% CPU or 2 GB, red from 80% CPU.
-/// Everything else stays out of the row, so color there means something needs a look.
-private struct UsageWarning: View {
+/// A resting row's usage: its memory always, in grey, as who uses what was a list of its own above
+/// the rows before (the same processes twice). CPU only from 30%, as it jumps from scan to scan.
+/// Color only when something needs a look: orange for strain (busy for a minute, memory that keeps
+/// growing), 2 GB or 30% CPU, red from 80% CPU.
+struct UsageFigures: View {
     let process: ListeningProcess
+    let strain: UsageStrain
 
     var body: some View {
         // The figures roll to their new values on each scan, like an odometer, rather than flicker.
-        if let cpu = process.cpu, cpu >= 30 {
+        if let cpu = process.cpu, cpu >= 30 || strain.contains(.cpu) {
             Text(verbatim: "CPU \(UsageFormat.cpu(cpu))")
                 .foregroundStyle(cpu >= 80 ? .red : .orange)
                 .contentTransition(.numericText(value: cpu))
                 .animation(.snappy, value: cpu)
         }
-        if let memory = process.memoryText, let bytes = process.memory, bytes >= 2048 {
-            Text(verbatim: memory)
-                .foregroundStyle(.orange)
-                .contentTransition(.numericText(value: Double(bytes)))
-                .animation(.snappy, value: bytes)
+        if let memory = process.memory, memory > 0 {
+            Text(verbatim: UsageFormat.memory(memory))
+                .foregroundStyle(strain.contains(.memory) || memory >= 2048 ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .contentTransition(.numericText(value: memory))
+                .animation(.snappy, value: memory)
         }
     }
 }

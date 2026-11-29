@@ -40,6 +40,11 @@ struct ListeningProcess: Identifiable, Hashable {
 
     var isDatabase: Bool { framework?.category == .database }
 
+    /// The ports someone chose, without those the system hands out at random (49152 and up, where a
+    /// Claude Code session's browser link or an app's helper listens). Nobody opens :50853, and three
+    /// rows showing nothing else but such a port said nothing; they're in the open row's details.
+    var chosenPorts: [Int] { ports.filter { $0 < 49152 } }
+
     var isSystem: Bool {
         if framework != nil { return false }
         let systemPrefixes = ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/"]

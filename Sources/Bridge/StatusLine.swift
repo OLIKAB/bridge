@@ -232,17 +232,15 @@ struct StatusLine: View {
     }
 }
 
-/// "session 77% · week 59%" left. Turns orange under 20% and red under 5%.
+/// "session 77%  week 59%" left, set apart by room rather than a dot between them. Turns orange
+/// under 20% and red under 5%.
 private struct UsageLeft: View {
     let usage: ClaudeUsage
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 10) {
             if let session = usage.session {
                 part("session", session)
-            }
-            if usage.session != nil, usage.week != nil {
-                Text("·").foregroundStyle(.tertiary)
             }
             if let week = usage.week {
                 part("week", week)

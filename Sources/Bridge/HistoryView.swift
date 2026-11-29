@@ -256,7 +256,7 @@ private struct CommitRow: View {
                 .font(.callout.weight(.medium))
                 .lineLimit(1)
             HStack(spacing: 6) {
-                Text(verbatim: "\(commit.author) · \(commit.date.relative)")
+                Text(verbatim: "\(commit.author), \(commit.date.relative)")
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 ForEach(labels.prefix(2), id: \.name) { label in

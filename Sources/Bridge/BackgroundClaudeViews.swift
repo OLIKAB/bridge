@@ -24,12 +24,12 @@ private struct ClaudeSessionRow: View {
             ClaudeSessionIcon(session: session, isBusy: claude.busy.contains(session.id))
                 .frame(width: 14, height: 14)
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Text(verbatim: session.title)
                         .lineLimit(1)
                     // Blocked sessions are never removed by themselves, so show how long one has waited.
                     if session.state == .blocked {
-                        Text(verbatim: "· \(session.changedAt.relative)")
+                        Text(verbatim: session.changedAt.relative)
                             .foregroundStyle(.secondary)
                             .fixedSize()
                     }

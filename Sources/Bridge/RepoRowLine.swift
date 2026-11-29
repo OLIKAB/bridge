@@ -93,10 +93,16 @@ struct RepoRowLine: View {
     let editStart: () -> Void
     /// The prompt typed in the panel, read when the agent button is clicked.
     var prompt: () -> String? = { nil }
+    /// The buttons lie over the name's end when they show, rather than keeping their room beside it
+    /// all the time. For the window's narrow sidebar, where that room cut every name to a few letters.
+    var buttonsCoverName = false
+    @State private var buttonsWidth: CGFloat = 0
+    @State private var badgesWidth: CGFloat = 0
 
     init(repo: Repository, store: RepoStore, options: RepoRowOptions, sessions: [ClaudeSession], isStartingSession: Bool,
          isActive: Bool, isSelected: Bool = false, atLeadingEdge: Bool, popover: Binding<RepoPopover?>, isExpanded: Bool? = nil,
-         editStart: @escaping () -> Void, prompt: @escaping () -> String? = { nil }) {
+         buttonsCoverName: Bool = false, editStart: @escaping () -> Void, prompt: @escaping () -> String? = { nil }) {
+        self.buttonsCoverName = buttonsCoverName
         self.repo = repo
         server = repo.server
         self.store = store
@@ -119,22 +125,47 @@ struct RepoRowLine: View {
     }
 
     var body: some View {
+        let showsActions = isActive || repo.isMissing
         HStack(spacing: 8) {
             title
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .mask(alignment: .trailing) { nameMask(covered: buttonsCoverName && showsActions) }
 
             // The state while resting, the buttons under the pointer, while open or while one of
             // its popovers is. A missing folder always shows its Locate and Remove. Both are always
             // laid out, one of them invisible, so the right side is as wide either way: the name
             // doesn't move when they swap, and a popover from a button keeps its anchor.
-            let showsActions = isActive || repo.isMissing
-            ZStack(alignment: .trailing) {
+            if buttonsCoverName {
                 badges.fadesIn(!showsActions)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { badgesWidth = $0 }
+            } else {
+                ZStack(alignment: .trailing) {
+                    badges.fadesIn(!showsActions)
+                    actions.fadesIn(showsActions)
+                }
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if buttonsCoverName {
                 actions.fadesIn(showsActions)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { buttonsWidth = $0 }
             }
         }
         // One height in both tabs, so a repository and a server row are equally tall.
         .frame(height: PanelRowMetrics.lineHeight)
+    }
+
+    /// The name in full, or, under buttons that lie over it, fading out just before them, so it reads as
+    /// going under them rather than being cut by them. The name itself stays where it is.
+    private func nameMask(covered: Bool) -> some View {
+        // How far the buttons reach into the name's room: past the badges and the gap before them.
+        let overlap = covered ? max(0, buttonsWidth - badgesWidth - 8) + 6 : 0
+        return HStack(spacing: 0) {
+            Rectangle()
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: covered ? 16 : 0)
+            Color.clear.frame(width: overlap)
+        }
     }
 
     private var title: some View {
