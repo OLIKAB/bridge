@@ -48,6 +48,9 @@ enum Claude {
 /// What the panels need to know about the coding agent in use, as plain values, so rows can be handed
 /// it (`RepoRowOptions`) instead of observing anything.
 struct AgentInfo: Equatable {
+    /// `CodingAgent.id`, to tell which agent other figures are for (`AgentUpdate.agentID`): `name` is
+    /// the short name ("Claude"), not the full one other places keep ("Claude Code").
+    var id: String
     var name: String
     var isInstalled: Bool
     var capabilities: Set<AgentCapability>
@@ -168,7 +171,7 @@ final class AgentStatus: ObservableObject {
 
     private static func info(isInstalled: Bool) -> AgentInfo {
         let agent = Agent.current
-        return AgentInfo(name: agent.shortName, isInstalled: isInstalled, capabilities: agent.capabilities)
+        return AgentInfo(id: agent.id, name: agent.shortName, isInstalled: isInstalled, capabilities: agent.capabilities)
     }
 }
 

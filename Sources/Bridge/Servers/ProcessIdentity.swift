@@ -139,7 +139,9 @@ struct ProcessMark: View {
                   let url = bundle?.url(forResource: name, withExtension: name.hasSuffix(".icns") ? nil : "icns") {
             icon = NSImage(contentsOf: url)
         }
-        let result = icon ?? NSWorkspace.shared.icon(forFile: path)
+        // Drawn once into a bitmap, at the size the rows draw it (`size` + 2): Icon Services drew the
+        // icon again on every update of a row.
+        let result = (icon ?? NSWorkspace.shared.icon(forFile: path)).rasterized(16)
         appIcons[path] = result
         return result
     }

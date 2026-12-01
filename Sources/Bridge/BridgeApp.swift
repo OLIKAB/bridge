@@ -83,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if MoveToApplications.offerIfNeeded() { return }
         UsagePing.shared.start()
         RepoImport.shared.start(store)
-        PanelState.shared.installDebugHook()
+        PanelState.shared.installDebugHook(store: store)
         if store.repos.isEmpty { showFirstLook() }
     }
 

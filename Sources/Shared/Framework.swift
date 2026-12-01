@@ -24,8 +24,11 @@ public struct Framework: Hashable, Codable {
     @MainActor public var image: NSImage? {
         if let cached = Self.imageCache[logo] { return cached }
         guard let url = Bundle.main.url(forResource: logo, withExtension: "svg", subdirectory: "Logos"),
-              let image = NSImage(contentsOf: url) else { return nil }
-        image.isTemplate = true
+              let svg = NSImage(contentsOf: url) else { return nil }
+        svg.isTemplate = true
+        // A bitmap, as large as a logo is shown anywhere: the SVG was drawn again on every update of
+        // every row showing it (`rasterized`).
+        let image = svg.rasterized(Logo.rasterSide)
         Self.imageCache[logo] = image
         return image
     }

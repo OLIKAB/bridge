@@ -620,8 +620,13 @@ private struct RepoRow: View {
                         .onExitCommand { expansion.toggle(repo.path) }
                         .claudeWrites(isEmpty: draft.summary.isEmpty, isWriting: draft.isWriting, action: draft.write)
                         .panelField()
+                        // A text field's ideal width grows with its text, so a long message pushed the line
+                        // past the row and cut Commit & Push off at the panel's edge. A fixed ideal width
+                        // keeps it to the room the button leaves; the text scrolls inside it instead.
+                        .frame(minWidth: 0, idealWidth: 120, maxWidth: .infinity)
                     Button(action: commit) { CommitLabel(canPush: repo.remote != nil) }
                         .fieldRowButton(prominent: true)
+                        .fixedSize()
                         .disabled(!draft.hasSummary)
                 }
                 .disabled(repo.activity != nil)

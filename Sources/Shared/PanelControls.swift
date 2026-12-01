@@ -118,17 +118,52 @@ public extension NSImage {
         if let cached = GrayImages.cache.object(forKey: self) { return cached }
         guard let cg = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return self }
         let gray = CIImage(cgImage: cg).applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
-        let image = NSImage(size: size)
-        image.addRepresentation(NSCIImageRep(ciImage: gray))
+        let filtered = NSImage(size: size)
+        filtered.addRepresentation(NSCIImageRep(ciImage: gray))
+        // As a bitmap: a Core Image representation runs its filter again every time it's drawn.
+        let image = filtered.rasterized(to: size)
         GrayImages.cache.setObject(image, forKey: self)
         return image
     }
 
-    /// A copy drawn at `side` points square.
+    /// A copy drawn at `side` points square. The image itself when it's that size already, so a view
+    /// that asks for it on every update keeps getting the same image and SwiftUI needn't draw it again.
     func sized(_ side: CGFloat) -> NSImage {
+        let target = NSSize(width: side, height: side)
+        guard size != target else { return self }
         let copy = self.copy() as? NSImage ?? self
-        copy.size = NSSize(width: side, height: side)
+        copy.size = target
         return copy
+    }
+
+    /// A bitmap copy at `side` points square, drawn once at twice that in pixels.
+    func rasterized(_ side: CGFloat) -> NSImage {
+        rasterized(to: NSSize(width: side, height: side))
+    }
+
+    /// A bitmap copy at `size` points, drawn once at twice that in pixels. For app icons above all:
+    /// `NSWorkspace.icon(forFile:)` gives an image that Icon Services renders anew each time SwiftUI
+    /// updates the layer showing it, which with an icon in every row took a tenth of the main thread's
+    /// time while switching tabs. A bitmap is handed to the layer as it is.
+    func rasterized(to size: NSSize) -> NSImage {
+        let scale: CGFloat = 2
+        guard size.width > 0, size.height > 0,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                         pixelsWide: Int((size.width * scale).rounded()),
+                                         pixelsHigh: Int((size.height * scale).rounded()),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return self }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        let image = NSImage(size: size)
+        image.addRepresentation(rep)
+        image.isTemplate = isTemplate
+        return image
     }
 }
 

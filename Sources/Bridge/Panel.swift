@@ -78,8 +78,12 @@ final class PanelState: ObservableObject {
     /// For development only, and off unless `defaults write com.olikab.bridge debugAutomation -bool true`:
     /// lets a script open and close the panel and its pages, so they can be profiled with xctrace
     /// without someone clicking along. Post a distributed notification named "com.olikab.bridge.debug"
-    /// whose object is "toggle", "page:<importRepos|cleanUp|clone|newProject|setup>", "page:startCommand:<repository path>", "back", "tab:<repos|servers>", "expand:<repository path>" (opens or folds that row), "notice:<text>" or "notice-clear" (the status line's notice).
-    func installDebugHook() {
+    /// whose object is "toggle", "page:<importRepos|cleanUp|clone|newProject|setup>", "page:startCommand:<repository path>", "back", "tab:<repos|servers>", "expand:<repository path>" (opens or folds that row), "notice:<text>", "notice-clear" (the status line's notice) or "dump".
+    ///
+    /// "dump" writes what the panel would show to `/tmp/bridge-debug.txt` (`debugDump`), so a change
+    /// can be checked without a screenshot: the status line once didn't show for releases, and nothing
+    /// looked wrong.
+    func installDebugHook(store: RepoStore) {
         guard UserDefaults.standard.bool(forKey: "debugAutomation") else { return }
         DistributedNotificationCenter.default().addObserver(forName: .init("com.olikab.bridge.debug"), object: nil, queue: .main) { note in
             let command = note.object as? String ?? ""
@@ -101,11 +105,29 @@ final class PanelState: ObservableObject {
                 case _ where command.hasPrefix("notice:"):
                     PanelNotice.shared.message = String(command.dropFirst("notice:".count))
                 case "notice-clear": PanelNotice.shared.message = nil
+                case "dump": Self.debugDump(store: store)
                 case _ where command.hasPrefix("page:startCommand:"):
                     state.open(.startCommand(path: String(command.dropFirst("page:startCommand:".count))))
                 default: break
                 }
             }
+        }
+    }
+
+    /// Checks for the agent's update first (it's what the status line most often waits on), then
+    /// writes one line per part of the panel.
+    private static func debugDump(store: RepoStore) {
+        Task { @MainActor in
+            await AgentUpdate.shared.check()
+            let update = AgentUpdate.shared
+            let lines = [
+                "status line: " + StatusLineState.current(store: store).summary,
+                "agent update: installed \(update.installed ?? "none"), latest \(update.latest ?? "none"), "
+                    + "canUpdate \(update.canUpdate), needsUpdate \(update.needsUpdate), error \(update.error ?? "none")",
+                "repositories: \(store.repos.count)",
+                "tab: \(PanelState.shared.tab), page shown: \(PanelState.shared.showsPage)",
+            ]
+            try? (lines.joined(separator: "\n") + "\n").write(toFile: "/tmp/bridge-debug.txt", atomically: true, encoding: .utf8)
         }
     }
 
@@ -157,15 +179,15 @@ struct BridgePanel: View {
     /// on every switch (every row, laid out and measured) held the main thread for 70–100 ms, a visible
     /// hitch, and ran everything its `onAppear` does for the panel opening again.
     @State private var built: Set<PanelTab> = []
-    /// The tab whose height the panel takes. It follows `state.tab` in an animation of its own, so the
-    /// panel's height eases to the new tab's as it does when a page opens, while the tab itself swaps at once
-    /// (moved in the same animation, the arriving tab would glide over from where it waits off to the side).
-    @State private var sizedBy: PanelTab?
 
     var body: some View {
         VStack(spacing: 0) {
             StatusLine(store: store)
-            TabStack(shown: state.tab, sizedBy: sizedBy ?? state.tab) {
+            // The panel takes the new tab's height at once. It used to ease there, but MenuBarExtra
+            // follows an animated height by resizing its window on every frame, and each resize laid out
+            // the whole panel, both tabs, on the spot (with `fitsMenuBarPanel` cutting it back in between):
+            // over a quarter of the main thread's time while switching tabs, the lag that was felt.
+            TabStack(shown: state.tab) {
                 if built.contains(.repos) || state.tab == .repos {
                     MenuPanel(store: store).tabPage(isShown: state.tab == .repos)
                         .layoutValue(key: TabStack.Tab.self, value: .repos)
@@ -177,13 +199,6 @@ struct BridgePanel: View {
             }
             .onChange(of: state.tab, initial: true) { _, tab in
                 built.insert(tab)
-                // At once with Reduce Motion, or while the panel is closed, as a page's push.
-                guard sizedBy != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                      state.window?.isVisible == true else {
-                    sizedBy = tab
-                    return
-                }
-                withAnimation(PanelMotion.page) { sizedBy = tab }
             }
         }
         .frame(width: 460)
@@ -229,19 +244,16 @@ private extension View {
 
 /// The panel's tabs, all laid out alike, as large as the one shown, the others placed outside the
 /// window. Being offered the same size whether shown or not, a tab keeps its layout and its layers
-/// through a switch, so switching only moves it. The stack is as tall as `sizedBy`, which follows
-/// `shown` in an animation, so the panel's height eases to the new tab's.
+/// through a switch, so switching only moves it. The stack is as tall as the tab shown.
 private struct TabStack: Layout {
     let shown: PanelTab
-    let sizedBy: PanelTab
 
     struct Tab: LayoutValueKey {
         static let defaultValue: PanelTab? = nil
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizing = subviews.first { $0[Tab.self] == sizedBy } ?? subviews.first { $0[Tab.self] == shown }
-        return sizing?.sizeThatFits(proposal) ?? .zero
+        subviews.first { $0[Tab.self] == shown }?.sizeThatFits(proposal) ?? .zero
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -340,9 +352,11 @@ private struct TabSegments: NSViewRepresentable {
     /// Its own size, for the room the headers keep for it.
     @MainActor static let size = makeControl().fittingSize
 
-    private static func makeControl() -> NSSegmentedControl {
-        let control = NSSegmentedControl(labels: PanelTab.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    private static func makeControl() -> PressSegmentedControl {
+        let control = PressSegmentedControl(labels: PanelTab.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
         control.role = .tabs
+        // Equal segments, so the one under a press can be told from where it is (`PressSegmentedControl`).
+        control.segmentDistribution = .fillEqually
         control.setAccessibilityLabel("Show")
         return control
     }
@@ -351,7 +365,26 @@ private struct TabSegments: NSViewRepresentable {
         let control = Self.makeControl()
         control.target = context.coordinator
         control.action = #selector(Coordinator.changed(_:))
+        control.onPress = { [coordinator = context.coordinator] index in coordinator.pressed(index) }
         return control
+    }
+
+    /// Switches on the press rather than the release. The lens is drawn on the main thread, and it
+    /// glides to its segment as the button is let go; a switch started then (a tab's worth of layout,
+    /// 100 ms and more) stalled it on its way. Started on the press, that work is done while the
+    /// button is held and the lens only swells in place, and the tab answers a click sooner too.
+    /// The release still sends the action as before, which also covers a press dragged to the other
+    /// segment and keyboard or VoiceOver presses, which have no mouse-down.
+    final class PressSegmentedControl: NSSegmentedControl {
+        var onPress: ((Int) -> Void)?
+
+        override func mouseDown(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            if let onPress, segmentCount > 0, bounds.width > 0 {
+                onPress(min(segmentCount - 1, max(0, Int(point.x / (bounds.width / CGFloat(segmentCount))))))
+            }
+            super.mouseDown(with: event)
+        }
     }
 
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
@@ -366,6 +399,13 @@ private struct TabSegments: NSViewRepresentable {
     final class Coordinator: NSObject {
         var selection: Binding<PanelTab>
         init(selection: Binding<PanelTab>) { self.selection = selection }
+
+        /// The segment pressed (`PressSegmentedControl`).
+        func pressed(_ index: Int) {
+            let tabs = PanelTab.allCases
+            guard tabs.indices.contains(index), selection.wrappedValue != tabs[index] else { return }
+            selection.wrappedValue = tabs[index]
+        }
 
         @objc func changed(_ control: NSSegmentedControl) {
             let tabs = PanelTab.allCases

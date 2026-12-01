@@ -22,5 +22,7 @@ let package = Package(
     targets: [
         .target(name: "Shared", path: "Sources/Shared"),
         .executableTarget(name: "Bridge", dependencies: ["Shared"], path: "Sources/Bridge", linkerSettings: currentSDK),
+        /// `swift test`: logic that hides things when it's wrong rather than looking broken.
+        .testTarget(name: "BridgeTests", dependencies: ["Bridge"], path: "Tests/BridgeTests"),
     ]
 )

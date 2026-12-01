@@ -44,34 +44,17 @@ struct StatusLine: View {
     @ObservedObject private var notice = PanelNotice.shared
     @State private var usage = ClaudeUsage.load()
 
-    /// The update's figures are for the agent in use, and it's one Bridge keeps up to date.
-    private var tracksAgent: Bool {
-        update.installed != nil && update.name == agent.info.name && agent.info.can(.selfUpdate)
-    }
-    /// Claude Code, whose usage makes the line worth showing at rest.
-    private var showsUsage: Bool { tracksAgent && agent.info.can(.usage) }
+    /// Everything that decides what shows, as plain values (`StatusLineState`, where it's tested).
+    /// Read from the same objects this view observes, so it redraws when they change.
+    private var state: StatusLineState { .current(store: store) }
+    private var showsUsage: Bool { state.showsUsage }
     private var agentName: String { update.name ?? agent.info.name }
 
-    /// Which of the lines above shows, so a new one can come in as itself: each is its own view
-    /// (`.id`), and `revealsGently` fades it in as it appears. A notice carries its text, so one notice
-    /// replacing another comes in too. Only opacity and a 4 pt settle: the line's height (and with it
-    /// the panel's) changes at once, as `MenuBarExtra` needs. Going away is immediate.
-    private enum Kind: Hashable {
-        case installing, removal, upToDate, appFailed, agentFailed, notice(String), agentUpdating, problem, atRest
-    }
-
-    private var kind: Kind? {
-        if app.offered != nil, app.phase != .idle { return .installing }
-        if removal.last != nil || removal.failure != nil { return .removal }
-        if app.upToDate { return .upToDate }
-        if app.offered != nil, case .failed = app.phase { return .appFailed }
-        if update.error != nil, tracksAgent { return .agentFailed }
-        if let text = notice.message { return .notice(text) }
-        if update.isUpdating, tracksAgent { return .agentUpdating }
-        if agent.shownProblem != nil, !store.repos.isEmpty { return .problem }
-        if showsUsage || app.offered != nil || (tracksAgent && update.needsUpdate) { return .atRest }
-        return nil
-    }
+    /// Which line shows, so a new one can come in as itself: each is its own view (`.id`), and
+    /// `arrives` fades it in as it appears. A notice carries its text, so one notice replacing another
+    /// comes in too. The line's height (and with it the panel's) changes at once, as `MenuBarExtra`
+    /// needs. Going away is immediate.
+    private var kind: StatusLineState.Kind? { state.kind }
 
     var body: some View {
         // Glass buttons in a line wait for the fade to end (`hiddenWhileFadingIn`), as they draw black
@@ -88,64 +71,79 @@ struct StatusLine: View {
 
     @ViewBuilder
     private var lines: some View {
+        // Drawn from `kind` alone, so what shows can't drift from what `StatusLineState` (and its
+        // tests) decided.
         Group {
-            if let release = app.offered, app.phase != .idle {
-                line {
-                    ProgressView().controlSize(.mini)
-                    Text(app.phase == .downloading ? "Downloading Bridge \(release.version)…"
-                                                   : "Installing Bridge \(release.version)… it restarts in a moment")
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-            } else if let text = removal.last.map(removal.summary) ?? removal.failure {
-                line {
-                    message(text)
-                    if removal.last != nil {
-                        Button("Undo") { removal.undo(store) }
-                            .buttonStyle(.link)
+            switch kind {
+            case .installing:
+                if let release = app.offered {
+                    line {
+                        ProgressView().controlSize(.mini)
+                        Text(app.phase == .downloading ? "Downloading Bridge \(release.version)…"
+                                                       : "Installing Bridge \(release.version)… it restarts in a moment")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
                     }
-                    IconButton(systemName: "xmark", help: "Dismiss") { removal.dismiss() }
                 }
-            } else if app.upToDate {
+            case .removal:
+                if let text = removal.last.map(removal.summary) ?? removal.failure {
+                    line {
+                        message(text)
+                        if removal.last != nil {
+                            Button("Undo") { removal.undo(store) }
+                                .buttonStyle(.link)
+                        }
+                        IconButton(systemName: "xmark", help: "Dismiss") { removal.dismiss() }
+                    }
+                }
+            case .upToDate:
                 line {
                     Text("Bridge \(app.installed) is the newest version").foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 }
-            } else if let release = app.offered, case let .failed(error) = app.phase {
-                line {
-                    failure(error)
-                    Button("Download") { NSWorkspace.shared.open(release.page) }
-                        .buttonStyle(.link)
-                    Button("Try again") { app.install(release) }
-                        .controlSize(.small)
-                        .hiddenWhileFadingIn()
-                    IconButton(systemName: "xmark", help: "Dismiss") { app.dismissFailure() }
+            case .appFailed:
+                if let release = app.offered, case let .failed(error) = app.phase {
+                    line {
+                        failure(error)
+                        Button("Download") { NSWorkspace.shared.open(release.page) }
+                            .buttonStyle(.link)
+                        Button("Try again") { app.install(release) }
+                            .controlSize(.small)
+                            .hiddenWhileFadingIn()
+                        IconButton(systemName: "xmark", help: "Dismiss") { app.dismissFailure() }
+                    }
                 }
-            } else if let error = update.error, tracksAgent {
-                line {
-                    failure("Couldn't update \(agentName): \(error)")
-                    IconButton(systemName: "arrow.clockwise", help: "Retry") { update.update() }
-                    IconButton(systemName: "xmark", help: "Dismiss") { update.dismissError() }
+            case .agentFailed:
+                if let error = update.error {
+                    line {
+                        failure("Couldn't update \(agentName): \(error)")
+                        IconButton(systemName: "arrow.clockwise", help: "Retry") { update.update() }
+                        IconButton(systemName: "xmark", help: "Dismiss") { update.dismissError() }
+                    }
                 }
-            } else if let text = notice.message {
+            case let .notice(text):
                 line {
                     message(text)
                     IconButton(systemName: "xmark", help: "Dismiss") { notice.message = nil }
                 }
-            } else if update.isUpdating, tracksAgent {
+            case .agentUpdating:
                 line {
                     ProgressView().controlSize(.mini)
                     Text("Updating \(agentName)…").foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 }
-            } else if let problem = agent.shownProblem, !store.repos.isEmpty {
-                line {
-                    AgentProblemNotice(problem: problem)
+            case .problem:
+                if let problem = agent.shownProblem {
+                    line {
+                        AgentProblemNotice(problem: problem)
+                    }
                 }
-            } else if showsUsage || app.offered != nil || (tracksAgent && update.needsUpdate) {
+            case .atRest:
                 line {
                     atRest
                 }
+            case nil:
+                EmptyView()
             }
         }
     }
@@ -162,7 +160,7 @@ struct StatusLine: View {
             }
         } else if let release = app.offered {
             Text("Bridge \(release.version) is available").foregroundStyle(.secondary)
-        } else if tracksAgent, update.needsUpdate {
+        } else if state.offersAgentUpdate {
             agentLogo
             Text("\(agentName) \(update.latest ?? "") is available").foregroundStyle(.secondary)
         }
@@ -176,7 +174,7 @@ struct StatusLine: View {
             .controlSize(.small)
             .prominentButton()
             IconButton(systemName: "xmark", help: "Skip this version") { app.skipped = release.version }
-        } else if tracksAgent, update.needsUpdate {
+        } else if state.offersAgentUpdate {
             // The version is on the left when there's no usage there to say it beside.
             Button(showsUsage ? "Update \(agentName) to \(update.latest ?? "")" : "Update \(agentName)") { update.update() }
                 .controlSize(.small)

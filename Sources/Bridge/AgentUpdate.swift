@@ -28,23 +28,31 @@ final class AgentUpdate: ObservableObject {
     /// an update command of its own (Gemini CLI, say) gets no button that couldn't work.
     @Published private(set) var canUpdate = false
 
-    private var checkedAgent: String?
+    /// The agent the figures are for (`CodingAgent.id`).
+    @Published private(set) var checkedAgent: String?
     private var lastCheck: Date?
     /// A release the updater couldn't install yet (Homebrew a little behind, a release not out
     /// everywhere), so the button doesn't keep offering an update that does nothing.
     private var unavailable: String?
 
     var needsUpdate: Bool {
-        guard canUpdate, let installed, let latest, latest != unavailable else { return false }
-        return Self.isNewer(latest, than: installed)
+        Self.needsUpdate(installed: installed, latest: latest, canUpdate: canUpdate, unavailable: unavailable)
     }
 
-    /// Checks at most every 30 minutes, since it runs each time the panel opens, and at once for an
-    /// agent other than the one checked last.
+    /// Plain values in, so it can be tested (`AgentUpdateTests`).
+    nonisolated static func needsUpdate(installed: String?, latest: String?, canUpdate: Bool, unavailable: String?) -> Bool {
+        guard canUpdate, let installed, let latest, latest != unavailable else { return false }
+        return isNewer(latest, than: installed)
+    }
+
+    /// Checks at most every 5 minutes, since it runs each time the panel opens, and at once for an
+    /// agent other than the one checked last. A check is one `--version` and one small request, and
+    /// with 30 minutes a release Homebrew had just published (`brew outdated` showed it) stayed
+    /// missing from the status line for up to half an hour.
     func checkIfDue() {
         if Agent.current.id != checkedAgent {
             lastCheck = nil
-        } else if let lastCheck, Date().timeIntervalSince(lastCheck) < 30 * 60 {
+        } else if let lastCheck, Date().timeIntervalSince(lastCheck) < 5 * 60 {
             return
         }
         Task { await check() }
@@ -182,9 +190,11 @@ final class AgentUpdate: ObservableObject {
         }
     }
 
+    /// Skips URLSession's cache: formulae.brew.sh answers with `max-age=600`, so a cached answer
+    /// added another ten minutes before a new release showed.
     private static func json(_ address: String) async -> [String: Any]? {
         guard let url = URL(string: address),
-              let (data, response) = try? await URLSession.shared.data(from: url),
+              let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)),
               (response as? HTTPURLResponse)?.statusCode == 200
         else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -198,7 +208,7 @@ final class AgentUpdate: ObservableObject {
         }
     }
 
-    static func isNewer(_ a: String, than b: String) -> Bool {
+    nonisolated static func isNewer(_ a: String, than b: String) -> Bool {
         let parse = { (s: String) in s.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 } }
         let x = parse(a), y = parse(b)
         for i in 0..<max(x.count, y.count) {
