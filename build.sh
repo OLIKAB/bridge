@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.2.2"
+VERSION="1.2.3"
 
 # The GitHub repository whose releases Bridge checks for updates (written into its Info.plist).
 UPDATE_REPO="${UPDATE_REPO:-OLIKAB/bridge}"
