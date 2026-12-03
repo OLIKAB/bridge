@@ -47,8 +47,10 @@ public enum DevWorkspace {
     /// screens, prompts). The tab stays in the project with a shell once the command ends.
     /// `rexSession` overrides the session the path would get in terminals that group tabs (Rex), for a
     /// folder that isn't the project's yet.
-    public static func runInTerminal(_ command: String, in path: String, kind: String = "start", rexSession: String? = nil) {
-        guard let terminal = Terminals.current else { return }
+    /// `terminal` is one picked for this time only; otherwise Bridge's own.
+    public static func runInTerminal(_ command: String, in path: String, kind: String = "start", rexSession: String? = nil,
+                                     terminal: (any TerminalApp)? = nil) {
+        guard let terminal = terminal ?? Terminals.current else { return }
         let script = """
             #!/bin/zsh -l
             cd \(quoted(path)) || exit 1

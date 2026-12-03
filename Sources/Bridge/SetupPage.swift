@@ -4,21 +4,53 @@ import SwiftUI
 /// Which coding agent Bridge's buttons start. Every agent Bridge knows is listed, the ones not found
 /// marked as such: picking one of those makes the setup checklist offer to install it. "None" leaves
 /// out everything that has to do with an agent, for someone who only wants git and servers.
+///
+/// `inMenu` is the same pick as the agent button's right-click menu, cut down to what's picked there
+/// now and then: the installed agents, the one in use checked (also while on Automatic), and the rest
+/// in an "Install another agent" submenu, as three lines of "(not installed)" crowded the ones that run.
+/// Automatic and None stay in Settings.
 struct AgentPicker: View {
     @ObservedObject private var status = AgentStatus.shared
+    var inMenu = false
 
     var body: some View {
-        Picker("Coding agent", selection: $status.agentChoice) {
-            Text("Automatic (\(status.automaticAgentName))").tag(CodingAgents.automatic)
-            Divider()
-            ForEach(CodingAgents.all.map(\.id), id: \.self) { id in
-                let agent = CodingAgents.agent(id: id)
-                let name = agent?.name ?? id
-                PickerItem(status.installedAgents.contains(id) ? name : "\(name) (not installed)", icon: agent.map { menuSized($0.logo) })
-                    .tag(id)
+        if inMenu {
+            let installed = CodingAgents.all.map(\.id).filter(status.installedAgents.contains)
+            let others = CodingAgents.all.map(\.id).filter { !status.installedAgents.contains($0) }
+            Picker("Coding agent", selection: inUse) { items(installed, marked: false) }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            if !others.isEmpty {
+                Menu("Install another agent") {
+                    Picker("Coding agent", selection: inUse) { items(others, marked: false) }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                }
             }
-            Divider()
-            Text("None").tag(CodingAgents.none)
+        } else {
+            Picker("Coding agent", selection: $status.agentChoice) {
+                Text("Automatic (\(status.automaticAgentName))").tag(CodingAgents.automatic)
+                Divider()
+                items(CodingAgents.all.map(\.id), marked: true)
+                Divider()
+                Text("None").tag(CodingAgents.none)
+            }
+        }
+    }
+
+    /// The agent the buttons start, so Automatic shows as the agent it picked.
+    private var inUse: Binding<String> {
+        Binding(get: { status.agentChoice == CodingAgents.automatic ? status.info.id : status.agentChoice },
+                set: { status.agentChoice = $0 })
+    }
+
+    /// A line per agent with its logo; `marked` adds "(not installed)" to the ones not found.
+    private func items(_ ids: [String], marked: Bool) -> some View {
+        ForEach(ids, id: \.self) { id in
+            let agent = CodingAgents.agent(id: id)
+            let name = agent?.name ?? id
+            PickerItem(marked && !status.installedAgents.contains(id) ? "\(name) (not installed)" : name, icon: agent.map { menuSized($0.logo) })
+                .tag(id)
         }
     }
 }

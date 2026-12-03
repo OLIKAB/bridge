@@ -34,6 +34,10 @@ struct StatusLineState: Equatable {
     /// the agent before that).
     var agentProblem = false
 
+    /// The usage is shown in the panel's header (`UsageMenu`), so the line has nothing to say at rest
+    /// and goes away. The main window has no header for it and keeps it in the line.
+    var usageInHeader = false
+
     /// The update's figures are for the agent in use, and it's one Bridge keeps up to date. Compared by
     /// id, never by name: the names differ between places (full and short).
     var tracksAgent: Bool {
@@ -42,6 +46,9 @@ struct StatusLineState: Equatable {
 
     /// Claude Code, whose usage makes the line worth showing at rest.
     var showsUsage: Bool { tracksAgent && agent.can(.usage) }
+
+    /// The usage is in the line itself rather than in the header.
+    var showsUsageInLine: Bool { showsUsage && !usageInHeader }
 
     var offersAgentUpdate: Bool { tracksAgent && agentNeedsUpdate }
 
@@ -54,12 +61,12 @@ struct StatusLineState: Equatable {
         if let notice { return .notice(notice) }
         if agentUpdating, tracksAgent { return .agentUpdating }
         if agentProblem { return .problem }
-        if showsUsage || appOffered || offersAgentUpdate { return .atRest }
+        if showsUsageInLine || appOffered || offersAgentUpdate { return .atRest }
         return nil
     }
 
     /// From the objects the panel has, for `StatusLine` and the debug hook alike.
-    @MainActor static func current(store: RepoStore) -> StatusLineState {
+    @MainActor static func current(store: RepoStore, usageInHeader: Bool = false) -> StatusLineState {
         let app = AppUpdate.shared, removal = RepoRemoval.shared, update = AgentUpdate.shared, status = AgentStatus.shared
         var failed = false
         if app.offered != nil, case .failed = app.phase { failed = true }
@@ -76,7 +83,8 @@ struct StatusLineState: Equatable {
             agentNeedsUpdate: update.needsUpdate,
             agentUpdateFailed: update.error != nil,
             agentUpdating: update.isUpdating,
-            agentProblem: status.shownProblem != nil && !store.repos.isEmpty
+            agentProblem: status.shownProblem != nil && !store.repos.isEmpty,
+            usageInHeader: usageInHeader
         )
     }
 
@@ -84,7 +92,7 @@ struct StatusLineState: Equatable {
     var summary: String {
         "kind: \(kind.map { "\($0)" } ?? "none"), agent: \(agent.id) (installed: \(agent.isInstalled)), "
             + "update for: \(updateAgentID ?? "none"), version: \(installedVersion ?? "none"), "
-            + "tracksAgent: \(tracksAgent), showsUsage: \(showsUsage), offersAgentUpdate: \(offersAgentUpdate), "
+            + "tracksAgent: \(tracksAgent), showsUsage: \(showsUsage), usageInHeader: \(usageInHeader), offersAgentUpdate: \(offersAgentUpdate), "
             + "appOffered: \(appOffered)"
     }
 }

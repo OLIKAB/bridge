@@ -140,6 +140,114 @@ private struct TabRoleSegments<Value: Hashable>: NSViewRepresentable {
     }
 }
 
+/// A tab switch for macOS 26, which has Liquid Glass but not the segmented control's tabs role
+/// (macOS 27) that gives `PanelSegments` and the panel's Repos/Servers switch their lens: a capsule
+/// of glass with a second, interactive one under the chosen segment that glides to the next. SwiftUI's
+/// segmented picker, the fallback before, drew a flat blue selection beside the glass buttons.
+/// Acts on the press, like `PressSegmentedControl` on macOS 27, so a tab's work is done before the
+/// selection has moved. The glide is the only animation: it's scoped to the selection, so a switch
+/// doesn't animate whatever the binding changes elsewhere.
+@available(macOS 26, *)
+public struct GlassSegments<Value: Hashable>: View {
+    let label: String
+    let segments: [PanelSegment<Value>]
+    @Binding var selection: Value
+    @State private var width: CGFloat = 0
+
+    public init(_ label: String, selection: Binding<Value>, segments: [PanelSegment<Value>]) {
+        self.label = label
+        self._selection = selection
+        self.segments = segments
+    }
+
+    /// The regular control size's height, as the macOS 27 control and the fields beside it.
+    public static var height: CGFloat { 24 }
+
+    public var body: some View {
+        let index = segments.firstIndex { $0.value == selection } ?? 0
+        EqualWidths {
+            ForEach(segments.indices, id: \.self) { i in
+                segmentLabel(segments[i])
+                    .foregroundStyle(i == index ? .primary : .secondary)
+                    .padding(.horizontal, 12)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(segments[i].title ?? segments[i].systemImage ?? "")
+                    .accessibilityAddTraits(i == index ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { select(i) }
+            }
+        }
+        .frame(height: Self.height)
+        .background {
+            GeometryReader { proxy in
+                let width = proxy.size.width / CGFloat(max(segments.count, 1))
+                Color.clear
+                    .frame(width: width - 4, height: proxy.size.height - 4)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .offset(x: CGFloat(index) * width + 2, y: 2)
+                    .animation(.spring(response: 0.32, dampingFraction: 0.82), value: index)
+            }
+        }
+        .glassEffect(.regular, in: .capsule)
+        // Only to tell which segment a press is on, never for layout.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { drag in
+                    // The first touch only: a press, not a drag across.
+                    guard drag.translation == .zero else { return }
+                    pressed(at: drag.startLocation.x)
+                }
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func segmentLabel(_ segment: PanelSegment<Value>) -> some View {
+        if let title = segment.title, let image = segment.systemImage {
+            Label(title, systemImage: image).labelStyle(.titleAndIcon)
+        } else if let image = segment.systemImage {
+            Image(systemName: image)
+        } else {
+            Text(verbatim: segment.title ?? "")
+        }
+    }
+
+    private func pressed(at x: CGFloat) {
+        // Segments are equally wide (`EqualWidths`); the gesture's view is the whole switch.
+        guard width > 0 else { return }
+        select(min(max(Int(x / (width / CGFloat(segments.count))), 0), segments.count - 1))
+    }
+
+    private func select(_ i: Int) {
+        guard segments.indices.contains(i), segments[i].value != selection else { return }
+        selection = segments[i].value
+    }
+}
+
+/// Lays its subviews out side by side, each as wide as the widest, like a segmented control whose
+/// segments fill equally.
+private struct EqualWidths: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let width = sizes.map(\.width).max() ?? 0
+        let height = proposal.height ?? sizes.map(\.height).max() ?? 0
+        return CGSize(width: width * CGFloat(subviews.count), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let width = bounds.width / CGFloat(subviews.count)
+        for (i, subview) in subviews.enumerated() {
+            subview.place(at: CGPoint(x: bounds.minX + CGFloat(i) * width, y: bounds.minY),
+                          proposal: ProposedViewSize(width: width, height: bounds.height))
+        }
+    }
+}
+
 public extension View {
     /// A capsule of Liquid Glass for something that floats over the content (a confirmation, a hint, a
     /// group of toolbar icons), as macOS 26 draws its own. `interactive` for one that is itself a button,

@@ -1,4 +1,5 @@
 @testable import Bridge
+import Foundation
 import Shared
 import Testing
 
@@ -24,6 +25,64 @@ import Testing
         #expect(state.tracksAgent)
         #expect(state.showsUsage)
         #expect(state.kind == .atRest)
+    }
+
+    @Test func usageInTheHeaderLeavesTheLineEmptyAtRest() {
+        var state = Self.checked()
+        state.usageInHeader = true
+        #expect(state.showsUsage)
+        #expect(!state.showsUsageInLine)
+        #expect(state.kind == nil)
+        state.agentNeedsUpdate = true
+        #expect(state.kind == .atRest)
+    }
+
+    @Test func headerShowsTheScarcestWindow() {
+        let later = Date().addingTimeInterval(3600)
+        let session = AgentUsage.Window(name: "session", usedPercentage: 85, resetsAt: later)
+        let week = AgentUsage.Window(name: "week", usedPercentage: 8, resetsAt: later)
+        #expect(AgentUsage(windows: [session, week]).scarcest?.name == "session")
+        #expect(AgentUsage(windows: [week]).scarcest?.name == "week")
+        // A session window that has reset counts as full.
+        let reset = AgentUsage.Window(name: "session", usedPercentage: 99, resetsAt: Date().addingTimeInterval(-60))
+        #expect(AgentUsage(windows: [reset, week]).scarcest?.name == "week")
+        // A tie goes to the longer window.
+        let even = AgentUsage.Window(name: "session", usedPercentage: 8, resetsAt: later)
+        #expect(AgentUsage(windows: [even, week]).scarcest?.name == "week")
+        #expect(AgentUsage(windows: []).scarcest == nil)
+    }
+
+    @Test func readsClaudesRateLimitsFile() throws {
+        let usage = try #require(AgentUsage.claude(["seven_day": ["used_percentage": 8, "resets_at": 1_796_490_000]]))
+        #expect(usage.windows.map(\.name) == ["week"])
+        #expect(usage.windows.first?.usedPercentage == 8)
+    }
+
+    @Test func readsCodexRateLimits() throws {
+        let result: [String: Any] = ["rateLimits": [
+            "primary": ["usedPercent": 89, "windowDurationMins": 300, "resetsAt": 1_777_821_743],
+            "secondary": ["usedPercent": 29, "windowDurationMins": 10_080, "resetsAt": 1_778_325_359],
+        ]]
+        let usage = try #require(AgentUsage.codex(result))
+        #expect(usage.windows.map(\.name) == ["session", "week"])
+        #expect(usage.windows.map(\.usedPercentage) == [89, 29])
+        #expect(AgentUsage.codex(["rateLimits": ["primary": NSNull(), "secondary": NSNull()]]) == nil)
+    }
+
+    @Test func readsCopilotPremiumRequests() throws {
+        func answer(remaining: Double, entitlement: Int, unlimited: Bool = false) -> [String: Any] {
+            ["quota_reset_date_utc": "2027-01-01T00:00:00.000Z",
+             "quota_snapshots": ["premium_interactions": [
+                 "percent_remaining": remaining, "entitlement": entitlement, "unlimited": unlimited,
+             ]]]
+        }
+        let usage = try #require(AgentUsage.copilot(answer(remaining: 75, entitlement: 300)))
+        #expect(usage.windows.first?.name == "month")
+        #expect(usage.windows.first?.leftPercentage == 75)
+        #expect(usage.windows.first?.resetsAt != nil)
+        // A plan without premium requests, or with unlimited ones, has nothing to count down.
+        #expect(AgentUsage.copilot(answer(remaining: 0, entitlement: 0)) == nil)
+        #expect(AgentUsage.copilot(answer(remaining: 100, entitlement: 300, unlimited: true)) == nil)
     }
 
     @Test func newerClaudeCodeIsOffered() {

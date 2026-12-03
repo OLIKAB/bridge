@@ -359,6 +359,9 @@ struct NoMatchingRepos: View {
 
 /// Opens the agent in a terminal in the repository, with the panel's prompt typed at the top. ⌥-click
 /// (or its right-click menu) runs it in the background instead, for agents that can.
+///
+/// Its right-click menu is Settings' agent picker itself (`AgentPicker(inMenu:)`), so the agent is
+/// switched where it's used, with "Run in background…" under it.
 struct AgentButton: View {
     let repo: Repository
     let options: RepoRowOptions
@@ -372,6 +375,7 @@ struct AgentButton: View {
         var help = "Open \(options.agent.name)" + (options.withChrome ? " with Chrome" : "") + " in \(options.terminalName)"
         if options.hasPrompt { help += " and run the prompt above" }
         if canRunInBackground { help += "\n⌥-click to run it in the background instead" }
+        help += "\nRight-click to switch agent"
         return help
     }
 
@@ -390,14 +394,20 @@ struct AgentButton: View {
             }
         }
         .contextMenu {
-            if canRunInBackground { Button("Run in background…") { popover = .background } }
+            AgentPicker(inMenu: true)
+            if canRunInBackground {
+                Divider()
+                Button("Run in background…") { popover = .background }
+            }
         }
     }
 }
 
 /// A repository's right-click menu, the same in the panel and the window's sidebar. Opening and looking
-/// first, then what's done to it, how it's organized, its settings, and the destructive ones last. The
-/// editors are one submenu: a line each made the menu long.
+/// first, then how it's organized, its settings, and the destructive ones last. Kept to four sections:
+/// the Bridge window is the first place in "Open in" rather than a line of its own, Copy path sits with
+/// the other ways in rather than alone between dividers, and running the agent in the background is
+/// left to the agent button (its ⌥-click and right-click menu), where the agent is.
 struct RepoContextMenu: View {
     @ObservedObject var repo: Repository
     let store: RepoStore
@@ -412,18 +422,20 @@ struct RepoContextMenu: View {
     @Environment(\.openPage) private var openPage
 
     var body: some View {
-        if !inWindow {
-            Button("Open in the Bridge window") { MainWindow.shared.show(store, selecting: repo) }
+        Menu("Open in") {
+            if !inWindow {
+                AppMenuButton("Bridge window", icon: AppIcon.menu(bundleId: Bundle.main.bundleIdentifier ?? "")) {
+                    MainWindow.shared.show(store, selecting: repo)
+                }
+                Divider()
+            }
+            OpenInMenuItems(path: repo.path)
         }
-        Menu("Open in") { OpenInMenuItems(path: repo.path) }
         GitHubMenuItems(repo: repo) { popover = .publish }
         if !repo.isMissing {
-            Divider()
             Menu("Switch branch") { BranchMenuItems(repo: repo, store: store) }
-            if agent.can(.background) {
-                Button("Run \(agent.name) in background…") { popover = .background }
-            }
         }
+        Button("Copy path", action: copyPath)
         Divider()
         // A checkmark, as for other on/off items, rather than a title that flips between two wordings.
         Toggle("Favorite", isOn: $repo.isFavorite)
@@ -437,8 +449,6 @@ struct RepoContextMenu: View {
             Button("\(agent.name) skills…") { popover = .skills }
         }
         Button("Start command…") { openPage(.startCommand(path: repo.path)) }
-        Divider()
-        Button("Copy path", action: copyPath)
         Divider()
         Button("Remove from Bridge") { store.remove(repo) }
         Button("Move to Trash…") {

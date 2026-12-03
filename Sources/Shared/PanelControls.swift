@@ -331,18 +331,30 @@ extension ControlSize {
 /// A menu behind an icon, with the same hover as the icon buttons beside it. A borderless menu
 /// (`.menuStyle(.borderlessButton)`) shows nothing under the pointer.
 public struct PanelMenu<Content: View, Icon: View>: View {
-    let help: String
+    /// The tooltip and accessibility label. Nil for a label with text of its own, which says what it is
+    /// and gets no tooltip.
+    let help: String?
     let content: Content
     let icon: Icon
     @State private var hovering = false
 
-    public init(help: String, @ViewBuilder content: () -> Content, @ViewBuilder icon: () -> Icon) {
+    public init(help: String?, @ViewBuilder content: () -> Content, @ViewBuilder icon: () -> Icon) {
         self.help = help
         self.content = content()
         self.icon = icon()
     }
 
     public var body: some View {
+        if let help {
+            menu
+                .panelTooltip(help)
+                .accessibilityLabel(help)
+        } else {
+            menu
+        }
+    }
+
+    private var menu: some View {
         Menu {
             content
         } label: {
@@ -366,8 +378,6 @@ public struct PanelMenu<Content: View, Icon: View>: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .onHover { hovering = $0 }
-        .panelTooltip(help)
-        .accessibilityLabel(help)
     }
 }
 

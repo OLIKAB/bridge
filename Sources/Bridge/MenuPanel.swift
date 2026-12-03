@@ -192,6 +192,8 @@ struct MenuPanel: View {
             // places as in the Servers tab, so switching tabs only changes the content.
             HStack(spacing: 10) {
                 PanelTabs()
+                // Claude's usage, at the same place in both tabs' headers.
+                UsageMenu()
                 Spacer()
                 HStack(spacing: 2) {
                     // Fetch all is in the ⋯ menu (and ⌘R); while it runs, this says so.
@@ -1009,6 +1011,17 @@ struct ClaudeComposer: View {
                     .onKeyPress(.upArrow) { moveSelection(-1); return .handled }
                     .onExitCommand(perform: escape)
                     .panelField()
+            } else if !agent.info.isInstalled, agent.agentChoice != CodingAgents.none {
+                // An agent picked that isn't on this Mac: the field would do nothing, and without it
+                // the line was empty, as if the panel had lost its prompt. Say why, with the way to fix it.
+                Text("\(Agent.current.shortName) isn't installed")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                AgentSetupFix(isInstalled: false)
+                    .fieldRowButton(prominent: true)
+                    .fixedSize()
             } else {
                 Spacer()
             }

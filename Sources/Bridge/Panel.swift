@@ -78,7 +78,7 @@ final class PanelState: ObservableObject {
     /// For development only, and off unless `defaults write com.olikab.bridge debugAutomation -bool true`:
     /// lets a script open and close the panel and its pages, so they can be profiled with xctrace
     /// without someone clicking along. Post a distributed notification named "com.olikab.bridge.debug"
-    /// whose object is "toggle", "page:<importRepos|cleanUp|clone|newProject|setup>", "page:startCommand:<repository path>", "back", "tab:<repos|servers>", "expand:<repository path>" (opens or folds that row), "notice:<text>", "notice-clear" (the status line's notice) or "dump".
+    /// whose object is "toggle", "page:<importRepos|cleanUp|clone|newProject|setup>", "page:startCommand:<repository path>", "back", "tab:<repos|servers>", "expand:<repository path>" (opens or folds that row), "notice:<text>", "notice-clear" (the status line's notice), "agent:<id|auto|none>" (picks the agent, as Settings does), "dump", or the benchmark helpers "click:<status|repos|servers>", "axping" and "axcount" (`DebugBench`).
     ///
     /// "dump" writes what the panel would show to `/tmp/bridge-debug.txt` (`debugDump`), so a change
     /// can be checked without a screenshot: the status line once didn't show for releases, and nothing
@@ -105,7 +105,12 @@ final class PanelState: ObservableObject {
                 case _ where command.hasPrefix("notice:"):
                     PanelNotice.shared.message = String(command.dropFirst("notice:".count))
                 case "notice-clear": PanelNotice.shared.message = nil
+                case _ where command.hasPrefix("agent:"):
+                    AgentStatus.shared.agentChoice = String(command.dropFirst("agent:".count))
                 case "dump": Self.debugDump(store: store)
+                case "axcount": DebugBench.axCount()
+                case "axping": DebugBench.axPing(seconds: 25)
+                case _ where command.hasPrefix("click:"): DebugBench.click(String(command.dropFirst("click:".count)))
                 case _ where command.hasPrefix("page:startCommand:"):
                     state.open(.startCommand(path: String(command.dropFirst("page:startCommand:".count))))
                 default: break
@@ -121,9 +126,11 @@ final class PanelState: ObservableObject {
             await AgentUpdate.shared.check()
             let update = AgentUpdate.shared
             let lines = [
-                "status line: " + StatusLineState.current(store: store).summary,
+                "status line: " + StatusLineState.current(store: store, usageInHeader: true).summary,
                 "agent update: installed \(update.installed ?? "none"), latest \(update.latest ?? "none"), "
                     + "canUpdate \(update.canUpdate), needsUpdate \(update.needsUpdate), error \(update.error ?? "none")",
+                "usage: for \(AgentUsageStore.shared.agentID ?? "none"): "
+                    + (AgentUsageStore.shared.usage?.windows.map(\.menuLine).joined(separator: "; ") ?? "none"),
                 "repositories: \(store.repos.count)",
                 "tab: \(PanelState.shared.tab), page shown: \(PanelState.shared.showsPage)",
             ]
@@ -182,7 +189,7 @@ struct BridgePanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StatusLine(store: store)
+            StatusLine(store: store, usageInHeader: true)
             // The panel takes the new tab's height at once. It used to ease there, but MenuBarExtra
             // follows an animated height by resizing its window on every frame, and each resize laid out
             // the whole panel, both tabs, on the spot (with `fitsMenuBarPanel` cutting it back in between):
@@ -237,8 +244,7 @@ private extension View {
     /// which cost most of a switch. Shortcuts are turned off where they are (`TabShortcuts`), and
     /// `PanelState` takes the keyboard from a field in the tab going away.
     func tabPage(isShown: Bool) -> some View {
-        allowsHitTesting(isShown)
-            .transformPreference(PanelTabsAnchor.self) { if !isShown { $0 = nil } }
+        allowsHitTesting(isShown)            .transformPreference(PanelTabsAnchor.self) { if !isShown { $0 = nil } }
     }
 }
 
@@ -325,6 +331,10 @@ struct PanelTabs: View {
             Color.clear
                 .frame(width: TabSegments.size.width, height: TabSegments.size.height)
                 .anchorPreference(key: PanelTabsAnchor.self, value: .bounds) { $0 }
+        } else if #available(macOS 26, *) {
+            // Glass without the tabs role: a glass switch of Shared's own rather than the flat picker.
+            GlassSegments("Show", selection: $state.tab,
+                          segments: PanelTab.allCases.map { PanelSegment($0.title, value: $0) })
         } else {
             Picker("Show", selection: $state.tab) {
                 ForEach(PanelTab.allCases, id: \.self) { Text($0.title).tag($0) }

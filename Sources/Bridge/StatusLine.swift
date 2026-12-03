@@ -12,8 +12,10 @@ final class PanelNotice: ObservableObject {
     private init() {}
 }
 
-/// The one line at the top of the panel, on both tabs. At rest, with Claude Code, it shows how much
-/// usage is left, with the logo that checks for an update; otherwise the one thing most worth saying:
+/// The one line at the top of the panel, on both tabs, shown only when there's something to say. The
+/// usage left sits in the panel's header (`UsageMenu`): it's glanced at, hardly ever acted on, and a
+/// line that always stood there taught the eye to skip it, Undo and updates included. The main window
+/// has no such header and keeps the usage here, with the logo that checks for an update. The order:
 ///
 /// 1. Bridge downloading or installing an update: it quits in a moment, and nothing else matters then.
 /// 2. Repositories just removed, with Undo (or why an undo couldn't put everything back): the one
@@ -25,9 +27,9 @@ final class PanelNotice: ObservableObject {
 ///    runs on behind a message that arrives meanwhile; how it ended shows at 4 or not at all.
 /// 7. The agent's setup would make it fail (logged out, a model the account can't use), with the fix
 ///    and ×: it stands until fixed, so it gives way to anything that answers a click.
-/// 8. At rest: Claude's usage, and an update on offer (Bridge's before the agent's: Claude Code comes
-///    out nearly every day and would otherwise keep Bridge's from ever showing). An agent that
-///    doesn't report usage has nothing to say at rest, so its line shows only with an update.
+/// 8. At rest: an update on offer (Bridge's before the agent's: Claude Code comes out nearly every
+///    day and would otherwise keep Bridge's from ever showing), and in the main window Claude's usage.
+///    Without either the line isn't there.
 ///
 /// The rule behind the order: what answers the user's own last click first, then work going on, then
 /// what stands until it's dealt with, then offers. Everything above 8 that stays has a ×, so nothing
@@ -37,17 +39,20 @@ struct StatusLine: View {
     /// Not observed: it changes with every repository's every change. For Undo, and to leave out the
     /// agent's problem before there are repositories (the setup page deals with the agent then).
     let store: RepoStore
+    /// The panel shows the usage in its header (`UsageMenu`); the main window, without one, here.
+    var usageInHeader = false
     @ObservedObject private var app = AppUpdate.shared
     @ObservedObject private var update = AgentUpdate.shared
     @ObservedObject private var agent = AgentStatus.shared
     @ObservedObject private var removal = RepoRemoval.shared
     @ObservedObject private var notice = PanelNotice.shared
-    @State private var usage = ClaudeUsage.load()
+    @ObservedObject private var usages = AgentUsageStore.shared
+    private var usage: AgentUsage? { usages.usage(for: agent.info.id) }
 
     /// Everything that decides what shows, as plain values (`StatusLineState`, where it's tested).
     /// Read from the same objects this view observes, so it redraws when they change.
-    private var state: StatusLineState { .current(store: store) }
-    private var showsUsage: Bool { state.showsUsage }
+    private var state: StatusLineState { .current(store: store, usageInHeader: usageInHeader) }
+    private var showsUsage: Bool { state.showsUsageInLine }
     private var agentName: String { update.name ?? agent.info.name }
 
     /// Which line shows, so a new one can come in as itself: each is its own view (`.id`), and
@@ -62,11 +67,7 @@ struct StatusLine: View {
         lines
             .arrives()
             .id(kind)
-            .onAppear { usage = ClaudeUsage.load() }
-            // The panel stays in memory while closed, so reread when it opens again.
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-                usage = ClaudeUsage.load()
-            }
+            .readsAgentUsage()
     }
 
     @ViewBuilder
@@ -230,26 +231,3 @@ struct StatusLine: View {
     }
 }
 
-/// "session 77%  week 59%" left, set apart by room rather than a dot between them. Turns orange
-/// under 20% and red under 5%.
-private struct UsageLeft: View {
-    let usage: ClaudeUsage
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if let session = usage.session {
-                part("session", session)
-            }
-            if let week = usage.week {
-                part("week", week)
-            }
-        }
-    }
-
-    private func part(_ name: String, _ window: ClaudeUsage.Window) -> some View {
-        let left = window.leftPercentage
-        return Text("\(name) \(left)%")
-            .monospacedDigit()
-            .foregroundStyle(left < 5 ? AnyShapeStyle(.red) : left < 20 ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-    }
-}

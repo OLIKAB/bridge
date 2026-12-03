@@ -240,7 +240,8 @@ public struct Codex: CodingAgent {
     public let shortName = "Codex"
     public let commandName = "codex"
     public var extraSearchPaths: [String] { commonBins }
-    public let capabilities: Set<AgentCapability> = [.initialPrompt, .headless, .readsProject, .selfUpdate]
+    /// `.usage` from its app server's `account/rateLimits/read` (Bridge's `AgentUsage`).
+    public let capabilities: Set<AgentCapability> = [.initialPrompt, .headless, .readsProject, .selfUpdate, .usage]
     @MainActor public var logo: NSImage { Logo.bundled("openai", fallback: "terminal") }
     @MainActor public var tint: Color { .primary }
 
@@ -419,7 +420,8 @@ public struct CopilotCLI: CodingAgent {
     public let shortName = "Copilot"
     public let commandName = "copilot"
     public var extraSearchPaths: [String] { commonBins }
-    public let capabilities: Set<AgentCapability> = [.initialPrompt, .headless, .readsProject, .selfUpdate]
+    /// `.usage` through the GitHub CLI's login (Bridge's `AgentUsage`), the account Copilot uses.
+    public let capabilities: Set<AgentCapability> = [.initialPrompt, .headless, .readsProject, .selfUpdate, .usage]
     @MainActor public var logo: NSImage { Logo.bundled("githubcopilot", fallback: "person.2") }
     @MainActor public var tint: Color { .primary }
 

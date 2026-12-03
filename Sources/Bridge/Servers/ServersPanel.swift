@@ -13,6 +13,8 @@ struct ServersPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 PanelTabs()
+                // Claude's usage, where the Repos tab has it.
+                UsageMenu()
                 Spacer()
                 // Settings in the same place as the Repos tab's.
                 HStack(spacing: 2) {

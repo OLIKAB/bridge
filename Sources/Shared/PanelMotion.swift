@@ -128,10 +128,24 @@ public struct ShimmerText: View {
     }
 }
 
+/// Whether content is fading in (`revealsGently`, `slidesInSideways`), so controls drawn with the
+/// system's materials can stay hidden until it's opaque (`hiddenWhileFadingIn`). An object handed down
+/// once rather than a flag in the environment: a changed environment value goes over every view in the
+/// content, and with an accessibility client running (Rectangle and the like) SwiftUI then worked out
+/// every view's accessibility again, twice for each tab switch, about 30 ms each time. Now only the
+/// controls that wait for the fade hear of it.
+@MainActor
+final class FadeState: ObservableObject {
+    @Published var isFadingIn: Bool
+
+    init(isFadingIn: Bool = false) {
+        self.isFadingIn = isFadingIn
+    }
+}
+
 extension EnvironmentValues {
-    /// True while the view is inside content that is fading in (`revealsGently`), so controls drawn
-    /// with the system's materials can stay hidden until it's opaque (`hiddenWhileFadingIn`).
-    @Entry var panelIsFadingIn = false
+    /// The innermost content fading in around the view, if any.
+    @Entry var panelFade: FadeState? = nil
 }
 
 public extension View {
@@ -153,16 +167,16 @@ private struct SidewaysArrival: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var offset: CGFloat = 0
     @State private var opacity: Double = 1
-    /// Until the fade has finished, not as it starts: an environment value isn't animated, so the
-    /// fields would otherwise come back at once, into content still partly transparent.
-    @State private var isFadingIn = false
+    /// Until the fade has finished, not as it starts: it isn't animated, so the fields would otherwise
+    /// come back at once, into content still partly transparent.
+    @StateObject private var fade = FadeState()
     @State private var runs = 0
 
     static let distance: CGFloat = 12
 
     func body(content: Content) -> some View {
         content
-            .environment(\.panelIsFadingIn, isFadingIn)
+            .environment(\.panelFade, fade)
             .opacity(opacity)
             .offset(x: offset)
             .onChange(of: arrival) {
@@ -173,7 +187,7 @@ private struct SidewaysArrival: ViewModifier {
                 withTransaction(start) {
                     offset = edge == .trailing ? Self.distance : -Self.distance
                     opacity = 0
-                    isFadingIn = true
+                    fade.isFadingIn = true
                 }
                 runs += 1
                 let run = runs
@@ -183,7 +197,7 @@ private struct SidewaysArrival: ViewModifier {
                         opacity = 1
                     } completion: {
                         // Not one cut short by a switch straight back.
-                        if run == runs { isFadingIn = false }
+                        if run == runs { fade.isFadingIn = false }
                     }
                 }
             }
@@ -201,10 +215,23 @@ public extension View {
 }
 
 private struct HiddenWhileFadingIn: ViewModifier {
-    @Environment(\.panelIsFadingIn) private var isFadingIn
+    @Environment(\.panelFade) private var fade
 
     func body(content: Content) -> some View {
-        content.opacity(isFadingIn ? 0 : 1)
+        if let fade {
+            content.modifier(FadeFollower(fade: fade))
+        } else {
+            content
+        }
+    }
+}
+
+/// Observes the fade around it, so only the controls waiting for it update when it ends.
+private struct FadeFollower: ViewModifier {
+    @ObservedObject var fade: FadeState
+
+    func body(content: Content) -> some View {
+        content.opacity(fade.isFadingIn ? 0 : 1)
     }
 }
 
@@ -227,28 +254,28 @@ extension PanelMotion {
 private struct Reveal: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown: Bool
-    @State private var settled: Bool
+    /// Fields and glass buttons in it wait until it's opaque (`hiddenWhileFadingIn`).
+    @StateObject private var fade: FadeState
     private let distance: CGFloat
     private let animation: Animation
 
     init(isOn: Bool, distance: CGFloat = 4, animation: Animation = PanelMotion.reveal) {
         let instantly = PanelMotion.isRevealingInstantly || !isOn
         _shown = State(initialValue: instantly)
-        _settled = State(initialValue: instantly)
+        _fade = StateObject(wrappedValue: FadeState(isFadingIn: !instantly))
         self.distance = distance
         self.animation = animation
     }
 
     func body(content: Content) -> some View {
         content
-            // Fields and glass buttons in it wait until it's opaque (`hiddenWhileFadingIn`).
-            .environment(\.panelIsFadingIn, !settled)
+            .environment(\.panelFade, fade)
             .opacity(shown ? 1 : 0)
             .offset(y: shown || reduceMotion ? 0 : -distance)
             // Only this view's own state changes in the transaction, so nothing around it is animated.
             .onAppear {
                 guard !shown else { return }
-                withAnimation(animation) { shown = true } completion: { settled = true }
+                withAnimation(animation) { shown = true } completion: { fade.isFadingIn = false }
             }
     }
 }

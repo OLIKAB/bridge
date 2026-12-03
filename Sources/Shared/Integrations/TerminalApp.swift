@@ -24,8 +24,9 @@ extension TerminalApp {
 
     public func scriptPrelude() -> String { "" }
 
+    /// Through a script in this terminal, never Bridge's own: "Open in" names this one.
     public func openShell(in folder: String) {
-        DevWorkspace.runInTerminal("", in: folder, kind: "terminal")
+        DevWorkspace.runInTerminal("", in: folder, kind: "terminal", terminal: self)
     }
 }
 
@@ -52,9 +53,11 @@ public struct AppleTerminal: TerminalApp {
         return true
     }
 
-    /// Opening the folder with Terminal is quickest, but only a script can switch the profile.
+    /// Opening the folder with Terminal is quickest, but only a script can switch the profile. The script
+    /// is handed to Terminal itself: without `terminal`, it went to Bridge's own terminal, so "Open in ›
+    /// Terminal" opened Rex for anyone with Rex and the dark profile on.
     public func openShell(in folder: String) {
-        if isDark { return DevWorkspace.runInTerminal("", in: folder, kind: "terminal") }
+        if isDark { return DevWorkspace.runInTerminal("", in: folder, kind: "terminal", terminal: self) }
         guard let appURL else { return }
         NSWorkspace.shared.open([URL(fileURLWithPath: folder)], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
     }

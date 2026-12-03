@@ -432,9 +432,20 @@ enum ExternalServers {
     static func scan(_ paths: [String]) -> [String: ExternalServer] {
         let own = getpid()
         var found: [String: ExternalServer] = [:]
-        for pid in NativeProcess.allPids() where pid != own {
-            guard let cwd = NativeProcess.workingDirectory(of: pid),
-                  let path = paths.filter({ cwd == $0 || cwd.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) else { continue }
+        let pids = NativeProcess.allPids()
+        let directories = WorkingDirectories.shared.lookUp(pids)
+        // Each folder's repository worked out once, not once for every process in it: matched against
+        // every repository's path for each of hundreds of processes, the strings alone took a third of the scan.
+        let prefixes = paths.map { (path: $0, prefix: $0 + "/") }
+        var repository: [String: String?] = [:]
+        func repositoryPath(for cwd: String) -> String? {
+            if let known = repository[cwd] { return known }
+            let match = prefixes.filter { cwd == $0.path || cwd.hasPrefix($0.prefix) }.max { $0.path.count < $1.path.count }?.path
+            repository[cwd] = match
+            return match
+        }
+        for pid in pids where pid != own {
+            guard let cwd = directories[pid] ?? nil, let path = repositoryPath(for: cwd) else { continue }
             let ports = NativeProcess.listeningPorts(of: pid).filter { $0 < 49152 }.sorted()
             guard !ports.isEmpty, let info = NativeProcess.bsdInfo(of: pid) else { continue }
             // Several processes (concurrently → web and api): keep the one with the lowest port.
@@ -442,6 +453,37 @@ enum ExternalServers {
             found[path] = ExternalServer(pid: pid, group: info.group, ports: ports)
         }
         return found
+    }
+}
+
+/// Every process's working directory, looked up again only after half a minute. Reading it for every
+/// process on the Mac, every three seconds, was most of what Bridge did while idle: a process's working
+/// directory hardly ever changes after it starts, and one that's new is looked up at once.
+private final class WorkingDirectories: @unchecked Sendable {
+    static let shared = WorkingDirectories()
+
+    private let lock = NSLock()
+    private var cache: [pid_t: (directory: String?, readAt: Date)] = [:]
+    private static let maxAge: TimeInterval = 30
+
+    func lookUp(_ pids: [pid_t]) -> [pid_t: String?] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        var result: [pid_t: String?] = [:]
+        result.reserveCapacity(pids.count)
+        for pid in pids {
+            if let entry = cache[pid], now.timeIntervalSince(entry.readAt) < Self.maxAge {
+                result[pid] = entry.directory
+            } else {
+                let directory = NativeProcess.workingDirectory(of: pid)
+                cache[pid] = (directory, now)
+                result[pid] = directory
+            }
+        }
+        // Gone processes are forgotten, so a pid used again is looked up anew.
+        cache = cache.filter { result[$0.key] != nil }
+        return result
     }
 }
 

@@ -118,7 +118,15 @@ final class AgentStatus: ObservableObject {
             if editors != agentEditors { agentEditors = editors }
             if place != agentPlaceName { agentPlaceName = place }
             let info = Self.info(isInstalled: installed && !noAgent)
+            let switched = info.id != self.info.id || info.isInstalled != self.info.isInstalled
             if info != self.info { self.info = info }
+            if switched {
+                // Another agent's version and usage, at once: they were only looked at the next time
+                // the panel opened (the update not until a check by hand), and the usage read on the
+                // way stayed the previous agent's.
+                AgentUpdate.shared.checkIfDue()
+                AgentUsageStore.shared.refresh(for: info)
+            }
             if agents != installedAgents { installedAgents = agents }
             if terminals != installedTerminals { installedTerminals = terminals }
             let terminal = Terminals.current?.name ?? "Terminal"
