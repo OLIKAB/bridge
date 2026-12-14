@@ -432,7 +432,7 @@ private struct RepoActivity: View {
                     ShortcutStrip(repo: repo, options: options, popover: $popover)
                 }
                 if !sessions.isEmpty {
-                    ClaudeSessionList(sessions: sessions)
+                    ClaudeSessionList(sessions: sessions, repoPath: repo.path)
                 }
             }
             .padding(.horizontal, 12)

@@ -2,18 +2,34 @@ import AppKit
 import Shared
 import UserNotifications
 
-/// A Claude Code session running in the background (`claude --bg`), as `claude agents` lists it.
+/// A Claude Code session, as `claude agents` lists it: one running in the background (`claude --bg`),
+/// or one open in a terminal or an editor.
 struct ClaudeSession: Identifiable, Equatable {
-    enum State: Equatable {
-        case working, blocked, done, failed, stopped
+    enum Kind: Equatable {
+        /// Started with `claude --bg`: Bridge can answer, stop and remove it.
+        case background
+        /// Open in a terminal or an editor: it's answered there, so Bridge only shows it and brings its app forward.
+        case interactive
     }
 
-    /// The short id that `claude attach`, `stop` and `rm` take.
+    enum State: Equatable {
+        case working, blocked, done, failed, stopped
+        /// An interactive session at its prompt, waiting for the next message.
+        case idle
+    }
+
+    /// The short id that `claude attach`, `stop` and `rm` take; for an interactive session, which
+    /// has none, its process id.
     let id: String
+    let kind: Kind
     let sessionId: String
     let cwd: String
     let name: String?
     let state: State
+    /// The app an interactive session runs in (Terminal, Ghostty, VS Code), found from its parent processes.
+    var host: SessionHost?
+    /// An interactive session's process, to find its tab or pane by (`TerminalApp.reveal`).
+    var pid: Int32?
     /// Whether its process is alive. A finished session stays alive (idle) until it's stopped.
     let isRunning: Bool
     let startedAt: Date
@@ -25,11 +41,54 @@ struct ClaudeSession: Identifiable, Equatable {
     var detail: String?
     var needs: String?
     var result: String?
+    /// For an interactive session, which has no state file: what it's doing or last said, from its
+    /// transcript (`SessionActivity`).
+    var activity: String?
 
     var title: String { name ?? intent.map(Self.firstLine) ?? "Claude" }
 
     /// The most useful line to show under the title.
-    var summary: String? { state == .blocked ? needs ?? detail : result ?? detail }
+    var summary: String? {
+        switch kind {
+        case .background: state == .blocked ? needs ?? detail : result ?? detail
+        // Its transcript doesn't say what a permission prompt asks, only what it was about to run.
+        case .interactive: state == .blocked ? activity.map { "Waiting for you: \($0)" } ?? "Waiting for you" : activity
+        }
+    }
+
+    /// The worktree or subfolder of `repoPath` a session runs in, nil in the repository's own folder:
+    /// a worktree (`.claude/worktrees/<name>`, as Claude Code makes them) by its name, else the path.
+    static func place(of cwd: String, in repoPath: String) -> String? {
+        let root = repoPath.hasSuffix("/") ? repoPath : repoPath + "/"
+        guard cwd.hasPrefix(root) else { return nil }
+        let relative = String(cwd.dropFirst(root.count))
+        if let range = relative.range(of: ".claude/worktrees/") {
+            return relative[range.upperBound...].split(separator: "/").first.map(String.init)
+        }
+        return relative.isEmpty ? nil : relative
+    }
+
+    /// A duration in a row's few characters: "now", "4 min", "2 h", "3 d".
+    static func shortAge(_ interval: TimeInterval) -> String {
+        switch interval {
+        case ..<60: "now"
+        case ..<3600: "\(Int(interval / 60)) min"
+        case ..<86400: "\(Int(interval / 3600)) h"
+        default: "\(Int(interval / 86400)) d"
+        }
+    }
+
+    /// The order sessions are listed in: what needs you first, then what's going on, then the rest.
+    var urgency: Int {
+        switch state {
+        case .blocked: 0
+        case .failed: 1
+        case .working: 2
+        case .done: 3
+        case .idle: 4
+        case .stopped: 5
+        }
+    }
 
     var stateName: String {
         switch state {
@@ -38,11 +97,111 @@ struct ClaudeSession: Identifiable, Equatable {
         case .done: "Done"
         case .failed: "Failed"
         case .stopped: "Stopped"
+        case .idle: "Open"
         }
     }
 
     private static func firstLine(_ text: String) -> String {
         String(text.split(separator: "\n").first ?? "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// A session's state from what `claude agents --json` says: `state` for a background session
+    /// (or its state file's, when the list leaves it out), `status` for an interactive one. Both are
+    /// Claude Code's own words and not documented, so anything unknown falls back to what claims least:
+    /// an interactive session that might be waiting on a permission prompt is shown as needing you
+    /// only when its status says so.
+    static func state(kind: Kind, state raw: String?, status: String?, isRunning: Bool) -> State {
+        switch kind {
+        case .background:
+            switch raw {
+            case "working", "queued": return .working
+            case "blocked", "needs_input", "waiting": return .blocked
+            case "done", "idle": return .done
+            case "failed", "errored", "crashed": return .failed
+            case "stopped", "exited": return .stopped
+            default: return isRunning ? .working : .stopped
+            }
+        case .interactive:
+            let status = status?.lowercased() ?? ""
+            if ["busy", "shell", "working", "running", "compacting"].contains(status) { return .working }
+            if ["wait", "permission", "input", "blocked", "approval"].contains(where: status.contains) { return .blocked }
+            return .idle
+        }
+    }
+
+    /// Whether an entry of `claude agents --json` is a session the user has open. `claude -p` lists
+    /// as an interactive session too, so the commit messages and start commands Bridge has Claude
+    /// write would come and go in the rows: those are left out by their entry point (`sdk-cli`,
+    /// from the session's file) and, should that not be there, by being Bridge's own child process.
+    static func isListed(kind: String?, entrypoint: String?, parent: Int32?, bridge: Int32) -> Bool {
+        switch kind {
+        case "background": true
+        case "interactive": !(entrypoint ?? "").hasPrefix("sdk") && parent != bridge
+        default: false
+        }
+    }
+}
+
+/// The app a session runs in, to bring forward.
+struct SessionHost: Equatable {
+    let pid: Int32
+    let name: String
+    let bundleId: String?
+
+    /// The nearest parent process that is an app with a Dock icon: the terminal or editor, past the
+    /// shell, `login` and an editor's helper processes. Blocking but quick (libproc).
+    ///
+    /// Some terminals keep their shells in a server process of their own that launchd adopts (Rex's
+    /// "Rex Server", in its Application Support folder), so the chain ends without reaching the app.
+    /// That server is then matched to a running terminal by the bundle id in its path, or, with only
+    /// one terminal running, taken to be that one.
+    static func of(_ pid: Int32) -> SessionHost? {
+        var current = pid
+        for _ in 0..<16 {
+            guard let parent = NativeProcess.bsdInfo(of: current)?.parent, parent > 1 else { break }
+            if let app = NSRunningApplication(processIdentifier: parent), app.activationPolicy == .regular {
+                return SessionHost(pid: parent, name: app.localizedName ?? "its app", bundleId: app.bundleIdentifier)
+            }
+            current = parent
+        }
+        let top = NativeProcess.executablePath(of: current) ?? ""
+        let running = Terminals.all.compactMap { terminal in
+            NSRunningApplication.runningApplications(withBundleIdentifier: terminal.bundleId).first.map { (terminal, $0) }
+        }
+        let match = running.first { top.contains($0.0.bundleId) } ?? (running.count == 1 ? running.first : nil)
+        return match.map { SessionHost(pid: $0.1.processIdentifier, name: $0.1.localizedName ?? $0.0.name, bundleId: $0.0.bundleId) }
+    }
+}
+
+/// Which change in a session is worth a notification.
+enum SessionNotice: Equatable {
+    case needsYou, done, failed
+
+    /// How long an interactive session has to have worked before Bridge says it's done: a quick
+    /// answer is read where it was asked, and a notification for each was only noise.
+    static let interactiveMinimumWork: TimeInterval = 60
+
+    /// Nothing while the session's own app is in front, as it's being looked at. An interactive
+    /// session only says it's done after long work, and never fails: it's open in front of the user.
+    static func of(kind: ClaudeSession.Kind, from old: ClaudeSession.State?, to new: ClaudeSession.State,
+                   workedFor: TimeInterval?, hostInFront: Bool) -> SessionNotice? {
+        guard old != new else { return nil }
+        switch kind {
+        case .background:
+            switch new {
+            case .blocked: return .needsYou
+            case .done where old != nil: return .done
+            case .failed: return .failed
+            default: return nil
+            }
+        case .interactive:
+            guard old != nil, !hostInFront else { return nil }
+            switch new {
+            case .blocked: return .needsYou
+            case .idle where old == .working && (workedFor ?? 0) >= interactiveMinimumWork: return .done
+            default: return nil
+            }
+        }
     }
 }
 
@@ -53,6 +212,12 @@ struct ClaudeSession: Identifiable, Equatable {
 /// `claude agents` and `claude attach` in a terminal see the same ones. Bridge only shells out to the CLI:
 /// `claude agents --json` for the list, and each session's `state.json` for the line about what it needs,
 /// which the list leaves out. That file is Claude Code's own, so everything read from it is optional.
+///
+/// The same list has the sessions open in a terminal or an editor (documented: "interactive and
+/// background"), so a repository's row shows those too, with their status. Bridge can't type into
+/// them, so they're only shown, and a click brings their app forward (`SessionHost`). Claude Code
+/// keeps a file per running session in `~/.claude/sessions` that changes with its status; watching it
+/// is what makes a session's turn from working to waiting show within a couple of seconds.
 @MainActor
 final class BackgroundClaude: ObservableObject {
     static let shared = BackgroundClaude()
@@ -77,8 +242,13 @@ final class BackgroundClaude: ObservableObject {
     }
 
     private nonisolated static let jobsFolder = (NSHomeDirectory() as NSString).appendingPathComponent(".claude/jobs")
+    private nonisolated static let sessionsFolder = (NSHomeDirectory() as NSString).appendingPathComponent(".claude/sessions")
     private var watcher: FileWatcher?
+    private var sessionsWatcher: FileWatcher?
+    /// Since when each session has been working, to tell long work from a quick answer (`SessionNotice`).
+    private var workingSince: [String: Date] = [:]
     private var timer: Timer?
+    private var activityTimer: Timer?
     private var isLoading = false
     private var needsReload = false
     /// Each session's state at the last load, to notice when one finishes or gets stuck.
@@ -131,32 +301,79 @@ final class BackgroundClaude: ObservableObject {
         }
     }
 
-    /// The folder only exists once Claude Code has run a background session, so this is tried on every load.
+    /// While an interactive session works, its line (`activity`) is read again every few seconds from
+    /// the end of its transcript. Only that: the list itself (`claude agents`) costs a process each
+    /// time and changes only with a status, which its file in `~/.claude/sessions` already signals.
+    /// Watching the transcripts instead would wake Bridge on every token a session writes.
+    private func followActivity() {
+        let working = sessions.contains { $0.kind == .interactive && $0.state == .working }
+        if working, activityTimer == nil {
+            activityTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refreshActivity() }
+            }
+            activityTimer?.tolerance = 1
+        } else if !working {
+            activityTimer?.invalidate()
+            activityTimer = nil
+        }
+    }
+
+    private func refreshActivity() {
+        let targets = sessions.filter { $0.kind == .interactive }.map { (id: $0.id, cwd: $0.cwd, sessionId: $0.sessionId) }
+        Task {
+            let read = await Task.detached {
+                targets.map { (id: $0.id, line: SessionActivity.read(cwd: $0.cwd, sessionId: $0.sessionId)) }
+            }.value
+            var updated = sessions
+            for entry in read {
+                if let index = updated.firstIndex(where: { $0.id == entry.id }) { updated[index].activity = entry.line }
+            }
+            if updated != sessions { sessions = updated }
+        }
+    }
+
+    /// The folders only exist once Claude Code has run a session of that kind, so this is tried on every load.
     private func watchJobsFolder() {
-        guard watcher == nil, FileManager.default.fileExists(atPath: Self.jobsFolder) else { return }
-        // Only the state files: a working session writes its timeline and temporary files many times
-        // a second, and each load runs `claude agents`, which costs real CPU time.
-        watcher = FileWatcher(path: Self.jobsFolder, matching: { $0.hasSuffix("/state.json") }) { [weak self] in
-            Task { @MainActor in self?.reload() }
+        if watcher == nil, FileManager.default.fileExists(atPath: Self.jobsFolder) {
+            // Only the state files: a working session writes its timeline and temporary files many times
+            // a second, and each load runs `claude agents`, which costs real CPU time.
+            watcher = FileWatcher(path: Self.jobsFolder, matching: { $0.hasSuffix("/state.json") }) { [weak self] in
+                Task { @MainActor in self?.reload() }
+            }
+        }
+        if sessionsWatcher == nil, FileManager.default.fileExists(atPath: Self.sessionsFolder) {
+            sessionsWatcher = FileWatcher(path: Self.sessionsFolder, matching: { $0.hasSuffix(".json") }) { [weak self] in
+                Task { @MainActor in self?.reload() }
+            }
         }
     }
 
     private func apply(_ loaded: [ClaudeSession]) {
         let mine = loaded
             .filter { session in repoPaths.contains { Self.isInside(session.cwd, $0) } }
-            .sorted { $0.startedAt > $1.startedAt }
+            .sorted { ($0.urgency, $1.startedAt) < ($1.urgency, $0.startedAt) }
         // Sessions started from Terminal never go through `start`, which is where permission was asked for.
         if !mine.isEmpty, !askedForNotifications {
             askedForNotifications = true
             Notifier.requestPermission()
         }
+        let now = Date()
         if let lastStates {
             for session in mine where lastStates[session.id] != session.state {
-                notify(session, was: lastStates[session.id])
+                let worked = workingSince[session.id].map { now.timeIntervalSince($0) }
+                let inFront = session.host.map { NSWorkspace.shared.frontmostApplication?.processIdentifier == $0.pid } ?? false
+                if let notice = SessionNotice.of(kind: session.kind, from: lastStates[session.id], to: session.state,
+                                                 workedFor: worked, hostInFront: inFront) {
+                    notify(session, notice)
+                }
             }
         }
         lastStates = Dictionary(loaded.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+        var working: [String: Date] = [:]
+        for session in loaded where session.state == .working { working[session.id] = workingSince[session.id] ?? now }
+        workingSince = working
         if mine != sessions { sessions = mine }
+        followActivity()
         let ids = Set(loaded.map(\.id))
         if errors.keys.contains(where: { !ids.contains($0) }) { errors = errors.filter { ids.contains($0.key) } }
         tidyUp(mine)
@@ -175,7 +392,8 @@ final class BackgroundClaude: ObservableObject {
 
     private func tidyUp(_ sessions: [ClaudeSession]) {
         let now = Date()
-        for session in sessions where !busy.contains(session.id) && !tidying.contains(session.id) {
+        // An interactive session belongs to its terminal: it's never stopped or removed from here.
+        for session in sessions where session.kind == .background && !busy.contains(session.id) && !tidying.contains(session.id) {
             let age = now.timeIntervalSince(session.changedAt)
             let finished = [.done, .failed, .stopped].contains(session.state)
             if finished, age > Self.removeFinishedAfter {
@@ -193,60 +411,79 @@ final class BackgroundClaude: ObservableObject {
         }
     }
 
-    private func notify(_ session: ClaudeSession, was old: ClaudeSession.State?) {
+    private func notify(_ session: ClaudeSession, _ notice: SessionNotice) {
         let repo = repoPaths.filter { Self.isInside(session.cwd, $0) }.max { $0.count < $1.count }
         let folder = ((repo ?? session.cwd) as NSString).lastPathComponent
         let body = session.summary.map { "\(folder): \($0)" } ?? folder
-        switch session.state {
-        case .blocked:
-            Notifier.send(title: "Claude needs you: \(session.title)", body: body, userInfo: ["claudeSession": session.id])
-        case .done where old != nil:
-            Notifier.send(title: "Claude is done: \(session.title)", body: body, userInfo: ["claudeSession": session.id])
-        case .failed:
-            Notifier.send(title: "Claude stopped with an error: \(session.title)", body: body, userInfo: ["claudeSession": session.id])
-        default:
-            break
+        let title = switch notice {
+        case .needsYou: "Claude needs you: \(session.title)"
+        case .done: "Claude is done: \(session.title)"
+        case .failed: "Claude stopped with an error: \(session.title)"
         }
+        Notifier.send(title: title, body: body, userInfo: ["claudeSession": session.id])
+    }
+
+    /// Brings an interactive session's conversation to the front: its terminal's tab or pane where the
+    /// terminal can be told which (`TerminalApp.reveal`: Rex, Terminal, iTerm, WezTerm, kitty), otherwise
+    /// the app. The terminal's own focus is what marks the pane: an outline Bridge drew around the
+    /// whole window was tried, and it marked the window rather than the conversation in it.
+    func showHost(of session: ClaudeSession) {
+        guard let host = session.host, let app = NSRunningApplication(processIdentifier: host.pid) else { return }
+        // Asked for while Bridge is still the active app, which macOS requires to hand activation on.
+        app.activate()
+        let terminal = Terminals.all.first { $0.bundleId == host.bundleId }
+        guard let terminal, let pid = session.pid else { return }
+        Task.detached { _ = terminal.reveal(TerminalProcess(pid: pid)) }
     }
 
     /// Blocking. Nil when the list couldn't be read, so a hiccup doesn't empty the panel.
     private nonisolated static func load() -> [ClaudeSession]? {
         guard let result = run(["agents", "--json", "--all"], in: NSHomeDirectory(), timeout: 15), result.succeeded,
               let list = try? JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [[String: Any]] else { return nil }
-        return list.compactMap { entry in
-            guard entry["kind"] as? String == "background",
-                  let id = entry["id"] as? String, let sessionId = entry["sessionId"] as? String,
-                  let cwd = entry["cwd"] as? String else { return nil }
-            let isRunning = entry["pid"] != nil
-            let file = (jobsFolder as NSString).appendingPathComponent("\(id)/state.json")
-            let details = (try? Data(contentsOf: URL(fileURLWithPath: file)))
+        let bridge = ProcessInfo.processInfo.processIdentifier
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func text(_ value: Any?) -> String? {
+            (value as? String).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        func json(_ path: String) -> [String: Any] {
+            (try? Data(contentsOf: URL(fileURLWithPath: path)))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-            func text(_ value: Any?) -> String? {
-                (value as? String).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
-            }
+        }
+        return list.compactMap { entry in
+            guard let sessionId = entry["sessionId"] as? String, let cwd = entry["cwd"] as? String else { return nil }
             let started = (entry["startedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? .distantPast
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let pid = (entry["pid"] as? NSNumber)?.int32Value
+
+            if entry["kind"] as? String == "interactive" {
+                guard let pid else { return nil }
+                // The session's own file, for its entry point and when its status last changed; optional.
+                let file = json((sessionsFolder as NSString).appendingPathComponent("\(pid).json"))
+                guard ClaudeSession.isListed(kind: "interactive", entrypoint: file["entrypoint"] as? String,
+                                             parent: NativeProcess.bsdInfo(of: pid)?.parent, bridge: bridge) else { return nil }
+                let changed = (file["statusUpdatedAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+                return ClaudeSession(
+                    id: "pid:\(pid)", kind: .interactive, sessionId: sessionId, cwd: cwd, name: text(entry["name"]),
+                    state: ClaudeSession.state(kind: .interactive, state: nil,
+                                               status: entry["status"] as? String ?? file["status"] as? String, isRunning: true),
+                    host: SessionHost.of(pid), pid: pid, isRunning: true, startedAt: started, changedAt: max(changed ?? started, started),
+                    activity: SessionActivity.read(cwd: cwd, sessionId: sessionId)
+                )
+            }
+
+            guard entry["kind"] as? String == "background", let id = entry["id"] as? String else { return nil }
+            let isRunning = pid != nil
+            let details = json((jobsFolder as NSString).appendingPathComponent("\(id)/state.json"))
             // The latest of the two: a later touch only postpones tidying up, never brings it forward.
             let changed = [details["lastTerminalAt"], details["updatedAt"]].compactMap { ($0 as? String).flatMap(iso.date) }.max()
             return ClaudeSession(
-                id: id, sessionId: sessionId, cwd: cwd, name: text(entry["name"]),
-                state: state(entry["state"] as? String ?? details["state"] as? String, isRunning: isRunning),
+                id: id, kind: .background, sessionId: sessionId, cwd: cwd, name: text(entry["name"]),
+                state: ClaudeSession.state(kind: .background, state: entry["state"] as? String ?? details["state"] as? String,
+                                           status: nil, isRunning: isRunning),
                 isRunning: isRunning, startedAt: started, changedAt: max(changed ?? started, started),
                 intent: text(details["intent"]), detail: text(details["detail"]), needs: text(details["needs"]),
                 result: text((details["output"] as? [String: Any])?["result"])
             )
-        }
-    }
-
-    private nonisolated static func state(_ raw: String?, isRunning: Bool) -> ClaudeSession.State {
-        switch raw {
-        case "working", "queued": .working
-        case "blocked", "needs_input", "waiting": .blocked
-        case "done", "idle": .done
-        case "failed", "errored", "crashed": .failed
-        case "stopped", "exited": .stopped
-        default: isRunning ? .working : .stopped
         }
     }
 

@@ -12,6 +12,8 @@ struct HostedRepo: Identifiable, Hashable {
     var isFork = false
     /// Read-only on the host: kept for reference, rarely something to work on.
     var isArchived = false
+    /// The GitHub account it was listed for, with several (`GitHubAccounts`); cloned as that one.
+    var account: String? = nil
 
     var id: String { name }
     /// Everything before the name: the account, organization or group (with its subgroups).
@@ -91,6 +93,8 @@ extension GitHost {
 struct HostCLI: Sendable {
     let host: any GitHost
     let executable: String?
+    /// Added for one account of several (`GH_TOKEN`, from `GitHubAccounts`).
+    var extraEnvironment: [String: String] = [:]
 
     init(host: any GitHost) {
         self.host = host
@@ -103,7 +107,7 @@ struct HostCLI: Sendable {
         guard let executable else {
             return GitResult(status: -1, stdout: "", stderr: "The \(host.cliName) isn't installed. Install it, then log in with `\(host.loginCommand)`.")
         }
-        let environment = Git.environment.merging(host.environment) { $1 }
+        let environment = Git.environment.merging(host.environment) { $1 }.merging(extraEnvironment) { $1 }
         // Not in a detached task: see `Git.runOffThread`. Long ones (publishing, cloning, the repository
         // lists) run at once; the quick lookups made for every repository wait their turn.
         return await Git.runOffThread(executable, args, in: directory, environment: environment, timeout: timeout,
@@ -150,8 +154,17 @@ struct GitHubHost: GitHost {
 
     func handles(_ page: URL) -> Bool { page.host?.lowercased() == "github.com" }
 
-    /// `gh auth status` succeeds when logged in and names the account ("Logged in to github.com account …").
+    /// `gh auth status --json hosts` lists every account (`GitHubLogin`); older versions without `--json`
+    /// succeed when logged in and name the account ("Logged in to github.com account …").
     func loginState(executable: String, environment: [String: String]) -> CLILogin {
+        let json = Subprocess.run(executable, ["auth", "status", "--hostname", "github.com", "--json", "hosts"], in: NSHomeDirectory(), environment: environment, timeout: 10)
+        if let all = GitHubLogin.parse(statusJSON: json.stdout) {
+            // A login whose token GitHub refused is one to log in to again.
+            let logins = all.filter(\.works)
+            guard !logins.isEmpty else { return .loggedOut }
+            let names = logins.map(\.login)
+            return .loggedIn(account: names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!)
+        }
         let status = Subprocess.run(executable, ["auth", "status", "--hostname", "github.com"], in: NSHomeDirectory(), environment: environment, timeout: 10)
         guard status.succeeded else { return .loggedOut }
         let output = status.stdout + status.stderr

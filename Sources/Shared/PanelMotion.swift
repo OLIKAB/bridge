@@ -84,6 +84,78 @@ public extension View {
     }
 }
 
+/// A `TimelineView` for something that moves all the time (a shimmer, a turning logo), paused while its
+/// window can't be seen. A closed menu bar panel keeps its views, and an animation timeline in it went on
+/// redrawing them: a few turning logos and shimmering lines held Bridge at 40 % of a core with the panel
+/// shut. The window's occlusion state says when it's out of sight (ordered out, covered, another Space).
+public struct VisibleTimeline<Content: View>: View {
+    let minimumInterval: Double?
+    let content: (Date) -> Content
+    @State private var isVisible = true
+
+    public init(minimumInterval: Double? = nil, @ViewBuilder content: @escaping (Date) -> Content) {
+        self.minimumInterval = minimumInterval
+        self.content = content
+    }
+
+    public var body: some View {
+        TimelineView(.animation(minimumInterval: minimumInterval, paused: !isVisible)) { context in
+            content(context.date)
+        }
+        .background(WindowVisibilityProbe(isVisible: $isVisible))
+    }
+}
+
+/// Reports whether the window the view is in can be seen, as it changes.
+private struct WindowVisibilityProbe: NSViewRepresentable {
+    @Binding var isVisible: Bool
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onChange = { visible in
+            if isVisible != visible { isVisible = visible }
+        }
+        return view
+    }
+
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.onChange = { visible in
+            if isVisible != visible { isVisible = visible }
+        }
+    }
+
+    final class ProbeView: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var observer: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return report(false) }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reportWindow() }
+            }
+            reportWindow()
+        }
+
+        private func reportWindow() {
+            report(window?.occlusionState.contains(.visible) ?? false)
+        }
+
+        private func report(_ visible: Bool) {
+            // Not during a view update, where changing state is refused.
+            DispatchQueue.main.async { [weak self] in self?.onChange?(visible) }
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+    }
+}
+
 /// Grey text with a faint light passing over it, left to right, every 1.2 seconds: something is
 /// being worked on, said in the panel's own greys, as macOS shows a model thinking. Still with Reduce Motion.
 public struct ShimmerText: View {
@@ -112,8 +184,8 @@ public struct ShimmerText: View {
             .foregroundStyle(.tertiary)
             .overlay {
                 if !reduceMotion {
-                    TimelineView(.animation) { context in
-                        let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+                    VisibleTimeline { date in
+                        let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
                         GeometryReader { geometry in
                             let width = geometry.size.width
                             LinearGradient(colors: [.clear, .primary.opacity(0.75), .clear], startPoint: .leading, endPoint: .trailing)

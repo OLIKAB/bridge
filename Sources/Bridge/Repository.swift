@@ -339,7 +339,11 @@ final class Repository: ObservableObject, Identifiable {
             if new != remotes { remotes = new }
             loadedWebPage = true
             let page = await webURL()
-            if page != webPage { webPage = page }
+            if page != webPage {
+                webPage = page
+                // The owner decides the GitHub account, so it's written into the config once it's known.
+                Task { await GitHubAccounts.shared.apply(to: self) }
+            }
             pullRequestKey = nil
         }
         let key = "\(status?.branch ?? "")\u{1f}\(status?.upstream ?? "")\u{1f}\(webPage?.absoluteString ?? "")"
@@ -466,14 +470,45 @@ final class Repository: ObservableObject, Identifiable {
             self.activity = nil
             refresh()
         }
+        accountSuggestion = nil
         do {
             try await work()
             return true
         } catch {
             self.error = error.localizedDescription
+            if [.pushing, .pulling, .fetching].contains(activity), GitHubAccessDenial.isDenied(error.localizedDescription) {
+                Task { await suggestAccount(for: activity) }
+            }
             return false
         }
     }
+
+    /// Another of the user's GitHub accounts that can push here, after GitHub turned the one used away,
+    /// with what to try again with it.
+    @Published private(set) var accountSuggestion: (login: String, retry: Activity)?
+
+    private func suggestAccount(for activity: Activity) async {
+        guard GitHubAccounts.shared.hasSeveral, host?.id == GitHosts.gitHub.id, let remote,
+              let url = try? await git(["remote", "get-url", remote]),
+              url.lowercased().hasPrefix("https://"),
+              let login = await GitHubAccounts.shared.accountWithAccess(to: self) else { return }
+        accountSuggestion = (login, activity)
+    }
+
+    /// Switches to the suggested account and does again what GitHub refused.
+    func useSuggestedAccount() async {
+        guard let suggestion = accountSuggestion else { return }
+        accountSuggestion = nil
+        error = nil
+        await GitHubAccounts.shared.choose(suggestion.login, for: self)
+        switch suggestion.retry {
+        case .pushing: await push()
+        case .pulling: await pull()
+        default: await fetch()
+        }
+    }
+
+    func dismissAccountSuggestion() { accountSuggestion = nil }
 
     func fetch(quietly: Bool = false) async {
         guard let remote else { return }
@@ -519,11 +554,16 @@ final class Repository: ObservableObject, Identifiable {
     /// `owner` is an organization or group, or nil for the user's own account. Without a commit yet
     /// there's nothing to push, so the repository is only created and set as origin.
     @discardableResult
-    func publish(to host: any GitHost, name: String, description: String, isPrivate: Bool, owner: String?) async -> Bool {
+    /// `gitHubLogin` is the account it's published as, when there are several.
+    func publish(to host: any GitHost, name: String, description: String, isPrivate: Bool, owner: String?, gitHubLogin: String? = nil) async -> Bool {
         let hasCommit = status?.head != nil
         let path = path
+        let isGitHub = host.id == GitHosts.gitHub.id
+        // Written before publishing, as the push that publishing ends with already needs it.
+        if isGitHub, let gitHubLogin { await GitHubAccounts.shared.prepare(gitHubLogin, forPath: path) }
         return await perform(.publishing) {
-            let cli = await Task.detached { HostCLI(host: host) }.value
+            let cli = isGitHub ? await GitHubAccounts.shared.cli(for: gitHubLogin)
+                : await Task.detached { HostCLI(host: host) }.value
             try await host.publish(cli, in: path, name: name, description: description, isPrivate: isPrivate, owner: owner, hasCommit: hasCommit)
             lastFetched = Date()
         }
@@ -549,7 +589,7 @@ final class Repository: ObservableObject, Identifiable {
         }
         if defaultBranch == nil { defaultBranch = await remoteDefaultBranch() }
         let path = path
-        let cli = await Task.detached { HostCLI(host: host) }.value
+        let cli = await GitHubAccounts.shared.cli(for: host, repo: self)
         let found = await host.openChangeRequest(cli, branch: branch, in: path)
         // Still on the same branch: a switch meanwhile looks up its own.
         if status?.branch == branch, found != pullRequest { pullRequest = found }

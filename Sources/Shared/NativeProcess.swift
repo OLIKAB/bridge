@@ -77,6 +77,51 @@ public enum NativeProcess {
         arguments(of: pid).map { $0.joined(separator: " ") }
     }
 
+    /// The environment the process was started with, read via KERN_PROCARGS2, where it follows argv.
+    /// What a terminal puts there says which of its tabs or panes the process runs in (`REX_BLOCK`,
+    /// `ITERM_SESSION_ID`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`).
+    public static func environment(of pid: Int32) -> [String: String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
+
+        let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        var index = MemoryLayout<Int32>.size
+        while index < size && buffer[index] != 0 { index += 1 }
+        while index < size && buffer[index] == 0 { index += 1 }
+        // Past argv to the environment, which ends at an empty string.
+        var skipped: Int32 = 0
+        while skipped < argc && index < size {
+            while index < size && buffer[index] != 0 { index += 1 }
+            index += 1
+            skipped += 1
+        }
+        var environment: [String: String] = [:]
+        while index < size && buffer[index] != 0 {
+            let start = index
+            while index < size && buffer[index] != 0 { index += 1 }
+            let entry = String(decoding: buffer[start..<index], as: UTF8.self)
+            if let equals = entry.firstIndex(of: "=") {
+                environment[String(entry[..<equals])] = String(entry[entry.index(after: equals)...])
+            }
+            index += 1
+        }
+        return environment
+    }
+
+    /// The terminal device the process runs on, like `/dev/ttys003`, which is how Terminal names its tabs.
+    public static func terminalDevice(of pid: Int32) -> String? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let device = info.kp_eproc.e_tdev
+        guard device != -1, let name = devname(device, S_IFCHR) else { return nil }
+        return "/dev/" + String(cString: name)
+    }
+
     /// argv as the kernel has it, read via KERN_PROCARGS2. Kept as a list, since joining loses where
     /// one argument with spaces in it (a path) ends.
     public static func arguments(of pid: Int32) -> [String]? {

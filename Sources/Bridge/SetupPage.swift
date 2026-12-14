@@ -132,6 +132,7 @@ struct SettingsPage: View {
     @ObservedObject private var update = AppUpdate.shared
     @ObservedObject private var usagePing = UsagePing.shared
     @ObservedObject private var check = SetupCheck.shared
+    @ObservedObject private var accounts = GitHubAccounts.shared
 
     var body: some View {
         MenuPanelList(maxHeight: 560) {
@@ -177,6 +178,16 @@ struct SettingsPage: View {
                     }
                     if !isFirstRun, agent.info.can(.skills) {
                         toggle("Show pinned skills on repositories", $store.showSkills)
+                    }
+                }
+                if !isFirstRun, !accounts.logins.isEmpty {
+                    section("GitHub accounts", trailing: AnyView(
+                        Button("Add account…") {
+                            DevWorkspace.runInTerminal("gh auth login --hostname github.com", in: NSHomeDirectory(), kind: "gh-login")
+                        }
+                        .controlSize(.small)
+                    )) {
+                        GitHubAccountRows()
                     }
                 }
                 if !isFirstRun {
@@ -242,7 +253,10 @@ struct SettingsPage: View {
         .onAppear {
             agent.refresh()
             check.run()
+            accounts.refresh()
         }
+        // An account is added in a terminal; read gh's logins again when the user comes back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in accounts.refresh() }
         // Another agent picked: check that one. The checklist's rows do this too, but they aren't on
         // the page while nothing is missing.
         .onChange(of: agent.info) { check.run() }
@@ -315,6 +329,58 @@ private struct SettingsRow<Control: View>: View {
 /// A small switch with no label of its own: the row says what it is.
 private func switchControl(_ isOn: Binding<Bool>) -> some View {
     Toggle("", isOn: isOn).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+}
+
+/// gh's GitHub accounts and the default one (what new repositories, clones and lists use). Which
+/// account a repository uses is worked out from its owner, or picked in its right-click menu.
+private struct GitHubAccountRows: View {
+    @ObservedObject private var accounts = GitHubAccounts.shared
+
+    var body: some View {
+        ForEach(accounts.logins) { account in
+            let isDefault = account.login == accounts.defaultLogin
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    GitHubAvatar(login: account.login)
+                    Text(verbatim: account.login)
+                    Spacer(minLength: 8)
+                    if !account.works {
+                        Text("Needs logging in again").font(.caption).foregroundStyle(.orange)
+                    }
+                    if accounts.hasSeveral {
+                        if isDefault {
+                            Text("Default").foregroundStyle(.secondary)
+                        } else {
+                            Button("Make default") { accounts.setDefault(account.login) }.controlSize(.small)
+                        }
+                    }
+                    Button("Log out…") { accounts.logOut(account.login) }.controlSize(.small)
+                }
+            }
+        }
+        if accounts.hasSeveral {
+            Text("Each repository uses the account its owner belongs to. Pick another in its right-click menu.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// An account's picture from GitHub, small and round; a person symbol until it loads, or offline.
+struct GitHubAvatar: View {
+    let login: String
+    var size: CGFloat = 18
+
+    var body: some View {
+        AsyncImage(url: URL(string: "https://github.com/\(login).png?size=\(Int(size * 2))")) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            Image(systemName: "person.crop.circle").resizable().foregroundStyle(.secondary)
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
 }
 
 /// The Servers tab's settings, observing its model only here.

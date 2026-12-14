@@ -49,15 +49,139 @@ struct GitHubMenuItems: View {
     }
 }
 
+/// "Account" among the list's filters in the ⋯ menu, with several GitHub accounts: every account's
+/// repositories, or one account's. A filter like the others rather than a switch for the whole app
+/// (tried first, as in Discord): it hid running apps and waiting sessions of the other accounts, and had
+/// to guess where repositories that aren't on GitHub belong. Accounts with nothing in the list can't be
+/// picked, as the other filters can't empty it.
+struct GitHubAccountFilter: View {
+    @ObservedObject var store: RepoStore
+    @ObservedObject private var accounts = GitHubAccounts.shared
+
+    var body: some View {
+        if accounts.hasSeveral {
+            Picker("Account", selection: Binding(
+                get: { accounts.shownLogin ?? "" },
+                set: { accounts.shownAccount = $0.isEmpty ? nil : $0 }
+            )) {
+                Text("All accounts").tag("")
+                Divider()
+                ForEach(accounts.logins) { account in
+                    Label { Text(verbatim: account.login) } icon: { accounts.image(for: account.login) }
+                        .tag(account.login)
+                        .disabled(!canPick(account.login))
+                }
+            }
+        }
+    }
+
+    private func canPick(_ login: String) -> Bool {
+        login == accounts.shownLogin || store.showsAny(account: login)
+    }
+}
+
+/// An account's picture as an image for a menu line or a row, or a person until it has loaded.
+struct GitHubAccountImage: View {
+    let login: String
+    @ObservedObject private var accounts = GitHubAccounts.shared
+
+    var body: some View { accounts.image(for: login) }
+}
+
+extension GitHubAccounts {
+    /// A plain `Image`, as a menu line's icon must be one: a view of its own isn't drawn in an NSMenu.
+    func image(for name: String) -> Image {
+        avatars[name].map { Image(nsImage: $0) } ?? Image(systemName: "person.crop.circle")
+    }
+}
+
+/// Where a new repository goes on GitHub: the account itself or one of its organizations, each with
+/// its picture. `selection` "" is the account.
+struct GitHubOwnerPicker: View {
+    @ObservedObject var account: HostAccount
+    @Binding var selection: String
+    @ObservedObject private var accounts = GitHubAccounts.shared
+
+    var body: some View {
+        if let login = account.login, !account.organizations.isEmpty {
+            Picker("Owner", selection: $selection) {
+                Label { Text(verbatim: login) } icon: { accounts.image(for: login) }.tag("")
+                Divider()
+                ForEach(account.organizations, id: \.self) { org in
+                    Label { Text(verbatim: org) } icon: { accounts.image(for: org) }.tag(org)
+                }
+            }
+            .fixedSize()
+        }
+    }
+}
+
+/// The account's picture after a repository's name, only for one that isn't on the default account,
+/// and only with several accounts: with one, or for the account most repositories are on, it would be
+/// the same picture on every row and say nothing. Its own view, so only it redraws when the accounts change.
+struct RepoAccountMark: View {
+    @ObservedObject var repo: Repository
+    @ObservedObject private var accounts = GitHubAccounts.shared
+
+    var body: some View {
+        if accounts.hasSeveral, let login = accounts.listAccount(for: repo), login != accounts.defaultLogin {
+            GitHubAccountImage(login: login)
+                .frame(width: 14, height: 14)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Account \(login)")
+        }
+    }
+}
+
+/// Which GitHub account a form acts as, shown only when there are several.
+struct GitHubAccountPicker: View {
+    @Binding var selection: String
+    @ObservedObject private var accounts = GitHubAccounts.shared
+
+    var body: some View {
+        Picker("Account", selection: $selection) {
+            ForEach(accounts.logins) { account in
+                Label { Text(verbatim: account.login) } icon: { accounts.image(for: account.login) }.tag(account.login)
+            }
+        }
+        .fixedSize()
+    }
+}
+
+/// "GitHub account" in a repository's right-click menu, with several accounts: the one worked out from
+/// its owner (Automatic), or one picked for it. Picking writes it into the repository's config.
+struct GitHubAccountMenu: View {
+    @ObservedObject var repo: Repository
+    @ObservedObject private var accounts = GitHubAccounts.shared
+
+    var body: some View {
+        if accounts.hasSeveral {
+            // Not on GitHub: which account's list it's in (and the one Publish starts from).
+            Picker(repo.host?.id == GitHosts.gitHub.id ? "GitHub account" : "Account", selection: Binding(
+                get: { accounts.isChosen(repo) ? accounts.listAccount(for: repo) ?? "" : "" },
+                set: { login in Task { await accounts.choose(login.isEmpty ? nil : login, for: repo) } }
+            )) {
+                Text(accounts.automaticAccount(for: repo).map { "Automatic (\($0))" } ?? "Automatic").tag("")
+                Divider()
+                ForEach(accounts.logins) { Text(verbatim: $0.login).tag($0.login) }
+            }
+        }
+    }
+}
+
 /// GitHub Desktop's Publish repository: puts a local-only repository on GitHub or GitLab. With both
 /// command lines installed, a picker says which; otherwise it's the one that is (GitHub when neither).
 struct PublishRepositoryForm: View {
     @ObservedObject var repo: Repository
     let dismiss: () -> Void
     @State private var hostID = GitHosts.available[0].id
+    @ObservedObject private var accounts = GitHubAccounts.shared
+    /// The GitHub account, with several; the default one to begin with.
+    @State private var gitHubLogin = GitHubAccounts.shared.startingLogin ?? ""
 
     private var hosts: [any GitHost] { GitHosts.available }
     private var host: any GitHost { hosts.first { $0.id == hostID } ?? hosts[0] }
+    private var picksAccount: Bool { host.id == GitHosts.gitHub.id && accounts.hasSeveral }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -69,10 +193,15 @@ struct PublishRepositoryForm: View {
                                   segments: hosts.map { PanelSegment($0.name, value: $0.id) })
                 }
             }
-            // A pane per host, so each keeps its own account (and what was typed is kept across a switch).
-            PublishRepositoryPane(repo: repo, account: HostAccount.shared(for: host), dismiss: dismiss)
-                .id(hostID)
+            if picksAccount {
+                GitHubAccountPicker(selection: $gitHubLogin)
+            }
+            // A pane per host and account, so each keeps its own login (and what was typed is kept across a switch).
+            PublishRepositoryPane(repo: repo, account: HostAccount.shared(for: host, gitHubLogin: picksAccount ? gitHubLogin : nil), dismiss: dismiss)
+                .id(hostID + (picksAccount ? gitHubLogin : ""))
         }
+        // The account whose list the repository is in.
+        .onAppear { gitHubLogin = accounts.listAccount(for: repo) ?? gitHubLogin }
         .padding(12)
         .frame(width: 360)
     }
@@ -133,7 +262,9 @@ private struct PublishRepositoryPane: View {
                     .focused($focus, equals: "description")
                     .panelField()
             }
-            if !account.organizations.isEmpty {
+            if account.host.id == GitHosts.gitHub.id {
+                GitHubOwnerPicker(account: account, selection: $owner)
+            } else if !account.organizations.isEmpty {
                 Picker("Owner", selection: $owner) {
                     Text(verbatim: login).tag("")
                     Divider()
@@ -168,7 +299,7 @@ private struct PublishRepositoryPane: View {
         Task {
             // A failure shows as the repository's error, like any other git command.
             await repo.publish(to: account.host, name: slug, description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-                               isPrivate: isPrivate, owner: owner.isEmpty ? nil : owner)
+                               isPrivate: isPrivate, owner: owner.isEmpty ? nil : owner, gitHubLogin: account.gitHubLogin)
             isPublishing = false
             dismiss()
         }
@@ -189,19 +320,26 @@ struct CloneRepositoryForm: View {
     @State private var url = ""
     @State private var folder = ""
     @State private var error: String?
+    @ObservedObject private var accounts = GitHubAccounts.shared
+    @State private var gitHubLogin = GitHubAccounts.shared.startingLogin ?? ""
 
     private static let urlSource = "url"
     private var hosts: [any GitHost] { GitHosts.available }
     private var host: (any GitHost)? { hosts.first { $0.id == source } }
+    private var picksAccount: Bool { host?.id == GitHosts.gitHub.id && accounts.hasSeveral }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PanelSegments("Clone from", selection: $source, fills: true,
                           segments: hosts.map { PanelSegment($0.name, value: $0.id) } + [PanelSegment("URL", value: Self.urlSource)])
 
+            if picksAccount {
+                GitHubAccountPicker(selection: $gitHubLogin)
+            }
             if let host {
-                HostedRepoList(store: store, account: HostAccount.shared(for: host), selected: $selected, focus: $focus, clone: clone)
-                    .id(host.id)
+                HostedRepoList(store: store, account: HostAccount.shared(for: host, gitHubLogin: picksAccount ? gitHubLogin : nil),
+                               selected: $selected, focus: $focus, clone: clone)
+                    .id(host.id + (picksAccount ? gitHubLogin : ""))
             }
 
             // A native form like New project's: labels right-aligned in a column, and a field with a short
@@ -257,6 +395,7 @@ struct CloneRepositoryForm: View {
             selected = nil
             focus = host == nil ? "url" : "filter"
         }
+        .onChange(of: gitHubLogin) { selected = nil }
         .onChange(of: selected) { error = nil }
         .onChange(of: url) { error = nil }
     }
@@ -291,11 +430,13 @@ struct CloneRepositoryForm: View {
             return
         }
         let host = host
+        // From a URL, the account comes from the owner in it.
+        let login = picksAccount ? gitHubLogin : nil
         // The panel shows it as cloning meanwhile, and a failure as an alert, since a big clone
         // can take longer than anyone keeps a form open.
         dismiss()
         Task {
-            if let message = await store.clone(repository, to: destination, host: host) {
+            if let message = await store.clone(repository, to: destination, host: host, gitHubLogin: login) {
                 NSApp.activate(ignoringOtherApps: true)
                 let alert = NSAlert()
                 alert.messageText = "Couldn't clone \(repository)"

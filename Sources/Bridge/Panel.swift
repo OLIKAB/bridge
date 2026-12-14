@@ -109,6 +109,12 @@ final class PanelState: ObservableObject {
                 case _ where command.hasPrefix("agent:"):
                     AgentStatus.shared.agentChoice = String(command.dropFirst("agent:".count))
                 case "dump": Self.debugDump(store: store)
+                case _ where command.hasPrefix("reveal:"):
+                    // As a click on an interactive session's line: "reveal:<pid of its claude process>".
+                    let pid = Int32(command.dropFirst("reveal:".count))
+                    if let session = BackgroundClaude.shared.sessions.first(where: { $0.pid == pid }) {
+                        BackgroundClaude.shared.showHost(of: session)
+                    }
                 case "axcount": DebugBench.axCount()
                 case "axping": DebugBench.axPing(seconds: 25)
                 case _ where command.hasPrefix("click:"): DebugBench.click(String(command.dropFirst("click:".count)))
@@ -133,6 +139,9 @@ final class PanelState: ObservableObject {
                 "usage: for \(AgentUsageStore.shared.agentID ?? "none"): "
                     + (AgentUsageStore.shared.usage?.windows.map(\.menuLine).joined(separator: "; ") ?? "none"),
                 "repositories: \(store.repos.count)",
+                "claude sessions: " + BackgroundClaude.shared.sessions
+                    .map { "\($0.kind) \($0.state) \(($0.cwd as NSString).lastPathComponent) pid \($0.pid.map(String.init) ?? "-") in \($0.host?.name ?? "-"): \($0.summary ?? "-")" }
+                    .joined(separator: "; "),
                 "tab: \(PanelState.shared.tab), page shown: \(PanelState.shared.showsPage)",
             ]
             try? (lines.joined(separator: "\n") + "\n").write(toFile: "/tmp/bridge-debug.txt", atomically: true, encoding: .utf8)

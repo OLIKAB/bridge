@@ -1,81 +1,364 @@
 import Shared
 import SwiftUI
 
-/// The background Claude sessions in a repository, under its row in the panel. A click opens the session:
-/// what it did or needs, a field to answer it, and Terminal for the rest.
+/// The Claude sessions in a repository, under its row in the panel. A click on a background session
+/// opens it: what it did or needs, a field to answer it, and Terminal for the rest. A click on one open
+/// in a terminal or an editor brings that app forward, as it's answered there.
 struct ClaudeSessionList: View {
     let sessions: [ClaudeSession]
+    /// The repository's folder, to name the worktree or subfolder a session runs in.
+    let repoPath: String
+    @State private var showsAll = false
+
+    /// More than this and the rest wait behind "Show n more": the sessions come sorted by what needs
+    /// you (`ClaudeSession.urgency`), so the ones left out are the quiet ones.
+    private static let shownAtFirst = 3
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(sessions) { ClaudeSessionRow(session: $0) }
+        let shown = showsAll ? sessions : Array(sessions.prefix(Self.shownAtFirst))
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(shown) { ClaudeSessionRow(session: $0, place: ClaudeSession.place(of: $0.cwd, in: repoPath)) }
+            if sessions.count > Self.shownAtFirst {
+                Button(showsAll ? "Show fewer" : "Show \(sessions.count - Self.shownAtFirst) more") { showsAll.toggle() }
+                    .controlSize(.small)
+                    .padding(.leading, 28)
+                    .padding(.top, 2)
+            }
         }
     }
 }
 
+/// One session, built to be scanned like a repository's row: the agent's logo with the session's state
+/// on it, its name and how long it has been like this, and under it what it's doing or last said. Under
+/// the pointer the time gives way to what can be done with it, and a click goes to the conversation.
 private struct ClaudeSessionRow: View {
     let session: ClaudeSession
+    /// The worktree or subfolder it runs in, when not the repository's own folder.
+    let place: String?
     @ObservedObject private var claude = BackgroundClaude.shared
     @State private var hovering = false
     @State private var showDetail = false
 
+    private var isBusy: Bool { claude.busy.contains(session.id) }
+    private var needsYou: Bool { session.state == .blocked }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 7) {
-            ClaudeSessionIcon(session: session, isBusy: claude.busy.contains(session.id))
-                .frame(width: 14, height: 14)
+        HStack(alignment: .top, spacing: 8) {
+            SessionAgentMark(session: session, isBusy: isBusy)
+                .frame(height: 18)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(verbatim: session.title)
                         .lineLimit(1)
-                    // Blocked sessions are never removed by themselves, so show how long one has waited.
-                    if session.state == .blocked {
-                        Text(verbatim: session.changedAt.relative)
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
+                        .truncationMode(.tail)
+                    Spacer(minLength: 6)
+                    // The time and the buttons in one place, both laid out, so the name keeps its width.
+                    ZStack(alignment: .trailing) {
+                        SessionAge(session: session)
+                            .foregroundStyle(needsYou ? Color.orange : Color.secondary)
+                            .fadesIn(!hovering)
+                        actions
+                            .fadesIn(hovering)
                     }
+                    .fixedSize()
                 }
-                if let summary = session.summary {
-                    Text(verbatim: summary)
-                        .foregroundStyle(session.state == .blocked ? Color.orange : Color.secondary)
-                        .lineLimit(2)
-                }
+                .frame(height: 18)
+                detailLine
                 if let error = claude.errors[session.id] {
                     Text(verbatim: error)
+                        .font(.caption)
                         .foregroundStyle(.red)
                         .lineLimit(2)
                 }
             }
-            Spacer(minLength: 0)
         }
-        .font(.caption)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .panelBackground(background)
+        .font(.callout)
+        .padding(.leading, 6)
+        .padding(.trailing, 4)
+        .padding(.vertical, 5)
         .contentShape(Rectangle())
-        .onTapGesture { showDetail = true }
+        .panelHighlight(hovering, .quaternary)
+        .onTapGesture { open() }
         .onHover { hovering = $0 }
         .panelPopover(isPresented: $showDetail, arrowEdge: .bottom) {
             ClaudeSessionDetail(session: session) { showDetail = false }
         }
         .contextMenu {
-            if session.state != .failed {
-                Button("Open in Terminal") { claude.openInTerminal(session) }
+            if session.kind == .interactive {
+                if let host = session.host {
+                    Button("Show in \(host.name)") { claude.showHost(of: session) }
+                }
+            } else {
+                backgroundActions
             }
-            // Errors show in the row, from `claude.errors`.
-            if session.isRunning {
-                Button("Stop") { Task { _ = await claude.stop(session) } }
-                    .disabled(claude.busy.contains(session.id))
-            }
-            Button("Remove") { Task { _ = await claude.remove(session) } }
-                .disabled(claude.busy.contains(session.id))
         }
     }
 
-    private var background: AnyShapeStyle {
-        if session.state == .blocked {
-            return hovering ? AnyShapeStyle(Color.orange.tertiary) : AnyShapeStyle(Color.orange.quaternary)
+    @ViewBuilder private var backgroundActions: some View {
+        if session.state != .failed {
+            Button("Open in Terminal") { claude.openInTerminal(session) }
         }
-        return hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.quinary)
+        // Errors show in the row, from `claude.errors`.
+        if session.isRunning {
+            Button("Stop") { Task { _ = await claude.stop(session) } }
+                .disabled(isBusy)
+        }
+        Button("Remove") { Task { _ = await claude.remove(session) } }
+            .disabled(isBusy)
+    }
+
+    /// A background session opens in place, with its answer field; one open in a terminal is answered
+    /// there, so a click goes to it.
+    private func open() {
+        if session.kind == .interactive { claude.showHost(of: session) } else { showDetail = true }
+    }
+
+    /// Where it runs, then what it's doing or last said; what needs you is orange. It doesn't shimmer
+    /// while the session works: the turning logo says that, and a shimmer that could stand for minutes
+    /// redrew the panel on every frame.
+    @ViewBuilder private var detailLine: some View {
+        let parts = [place, session.summary].compactMap { $0 }
+        if !parts.isEmpty {
+            Text(verbatim: parts.joined(separator: " · "))
+                .foregroundStyle(needsYou ? Color.orange : Color.secondary)
+                .font(.caption)
+                .lineLimit(needsYou ? 2 : 1)
+                .truncationMode(.tail)
+        }
+    }
+
+    /// What can be done with it, in the time's place under the pointer: for a session open in a
+    /// terminal, the terminal's own icon, which takes you there; for a background one, stop or remove.
+    @ViewBuilder private var actions: some View {
+        HStack(spacing: 0) {
+            switch session.kind {
+            case .interactive:
+                if let host = session.host {
+                    Button(action: open) {
+                        if let icon = host.bundleId.flatMap(AppIcon.menu(bundleId:)) {
+                            Image(nsImage: icon)
+                        } else {
+                            Image(systemName: "arrow.up.forward.app")
+                        }
+                    }
+                    .buttonStyle(.panel)
+                    .panelTooltip("Show in \(host.name)")
+                    .accessibilityLabel("Show in \(host.name)")
+                }
+            case .background:
+                if session.state != .failed {
+                    IconButton(systemName: "apple.terminal", help: "Open in Terminal") { claude.openInTerminal(session) }
+                }
+                if session.isRunning && [.working, .blocked].contains(session.state) {
+                    IconButton(systemName: "stop.fill", help: "Stop", hoverTint: .red) {
+                        Task { _ = await claude.stop(session) }
+                    }
+                    .disabled(isBusy)
+                } else {
+                    IconButton(systemName: "xmark", help: "Remove") { Task { _ = await claude.remove(session) } }
+                        .disabled(isBusy)
+                }
+            }
+        }
+        .controlSize(.small)
+        .frame(height: 18)
+    }
+}
+
+/// The agent's logo, in its color while the session works, needs you or is done and grey while it only
+/// stands open. While it works the logo turns slowly, as Claude Code's own mark does in the terminal; a
+/// spinner on its corner was tried and at row size could hardly be seen. Other states are a small mark on
+/// its corner: an orange dot, a check or a cross. The logo says which agent it is; the mark changes on
+/// `arrive`'s spring, as nobody clicked for it. With Reduce Motion the logo stands still and a spinner
+/// takes the corner. The same in a repository's line, for its sessions together (`RepoRowLine`), and on
+/// each session.
+struct SessionAgentMark: View {
+    let mark: SessionMark
+    var size: CGFloat = 15
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(mark: SessionMark, size: CGFloat = 15) {
+        self.mark = mark
+        self.size = size
+    }
+
+    init(session: ClaudeSession, isBusy: Bool) {
+        mark = if isBusy {
+            .working
+        } else {
+            switch session.state {
+            case .working: .working
+            case .blocked: .blocked
+            case .done: .done
+            case .failed: .failed
+            case .stopped: .stopped
+            case .idle: .idle
+            }
+        }
+    }
+
+    private var stateName: String {
+        switch mark {
+        case .working: "working"
+        case .blocked: "needs you"
+        case .done: "done"
+        case .failed: "failed"
+        case .stopped: "stopped"
+        case .idle: "open"
+        }
+    }
+
+    var body: some View {
+        let agent = CodingAgents.claudeCode
+        let lit = ![.idle, .stopped].contains(mark)
+        let logo = Image(nsImage: agent.logo)
+            .resizable()
+            .renderingMode(.template)
+            .scaledToFit()
+            .foregroundStyle(lit ? agent.tint : Color.secondary)
+            .frame(width: size, height: size)
+        ZStack(alignment: .bottomTrailing) {
+            Group {
+                if mark == .working && !reduceMotion {
+                    TurningLogo(image: agent.logo, color: NSColor(agent.tint))
+                        .frame(width: size, height: size)
+                } else {
+                    logo
+                }
+            }
+            .frame(width: size + 3, height: size + 3)
+            badge
+                .id(mark)
+                .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                .offset(x: 2, y: 2)
+        }
+        .animation(PanelMotion.arrive, value: mark)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(agent.name), \(stateName)")
+    }
+
+    @ViewBuilder private var badge: some View {
+        switch mark {
+        case .working:
+            if reduceMotion { ProgressView().controlSize(.mini).scaleEffect(0.6).frame(width: 9, height: 9) }
+        case .blocked:
+            Circle().fill(.orange).frame(width: 7, height: 7)
+        case .done:
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "xmark.circle.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.red)
+        case .stopped, .idle:
+            EmptyView()
+        }
+    }
+}
+
+/// A template logo in a color, turning once every six seconds. Core Animation turns it, in the window
+/// server: driven from SwiftUI (a `TimelineView` with `rotationEffect`), every frame laid out and drew
+/// the whole panel again, and two turning logos held Bridge at 40–50 % of a core while the panel was open.
+private struct TurningLogo: NSViewRepresentable {
+    let image: NSImage
+    let color: NSColor
+
+    func makeNSView(context: Context) -> TurningView {
+        let view = TurningView()
+        view.set(image: image, color: color)
+        return view
+    }
+
+    func updateNSView(_ view: TurningView, context: Context) {
+        view.set(image: image, color: color)
+    }
+
+    final class TurningView: NSView {
+        private let logo = CALayer()
+        private var image: NSImage?
+        private var color: NSColor?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            logo.contentsGravity = .resizeAspect
+            layer?.addSublayer(logo)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func set(image: NSImage, color: NSColor) {
+            guard image !== self.image || color != self.color else { return }
+            self.image = image
+            self.color = color
+            redraw()
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            logo.frame = bounds
+            CATransaction.commit()
+            turn()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            logo.contentsScale = window?.backingScaleFactor ?? 2
+            redraw()
+            turn()
+        }
+
+        // The color can depend on light or dark mode, so the tinted image is made again on a change.
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            redraw()
+        }
+
+        private func redraw() {
+            guard let image, let color else { return }
+            var tinted: CGImage?
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let size = NSSize(width: 48, height: 48)
+                let result = NSImage(size: size, flipped: false) { rect in
+                    image.draw(in: rect)
+                    color.set()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }
+                tinted = result.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            }
+            logo.contents = tinted
+        }
+
+        private func turn() {
+            guard logo.animation(forKey: "turn") == nil else { return }
+            let animation = CABasicAnimation(keyPath: "transform.rotation.z")
+            animation.fromValue = 0
+            // Clockwise, as the logo turns in Claude Code.
+            animation.toValue = -2 * Double.pi
+            animation.duration = 6
+            animation.repeatCount = .infinity
+            animation.isRemovedOnCompletion = false
+            logo.add(animation, forKey: "turn")
+        }
+    }
+}
+
+/// How long a session has been as it is, short: "now", "4 min", "2 h", "3 d". While it works, since it
+/// started on what it's doing; otherwise since it finished, stopped or began waiting. Redrawn each
+/// half minute, so it keeps up while the panel stays open.
+private struct SessionAge: View {
+    let session: ClaudeSession
+
+    /// A working background session's state file is touched all the time, so its age is since it started.
+    private var since: Date {
+        session.kind == .background && session.state == .working ? session.startedAt : session.changedAt
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            Text(verbatim: ClaudeSession.shortAge(context.date.timeIntervalSince(since)))
+                .font(.caption.monospacedDigit())
+        }
     }
 }
 
@@ -92,15 +375,17 @@ private struct ClaudeSessionIcon: View {
             case .done: .done
             case .failed: .failed
             case .stopped, .working: .stopped
+            case .idle: .idle
             }
         }
         SessionMarkView(mark: mark)
     }
 }
 
-/// What a background session's mark says, in a row's line or on the session itself.
+/// What a session's mark says, in a row's line or on the session itself. `idle` is a session open
+/// in a terminal at its prompt: grey, as nothing there needs you.
 enum SessionMark: Equatable {
-    case working, blocked, failed, done, stopped
+    case working, blocked, failed, done, stopped, idle
 }
 
 /// A session's mark, turning from one into the next: the spinner giving way to the check (or to the
@@ -125,6 +410,7 @@ struct SessionMarkView: View {
         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
         case .stopped: Image(systemName: "pause.circle").foregroundStyle(.secondary)
+        case .idle: Image(systemName: "apple.terminal").foregroundStyle(.secondary)
         }
     }
 }

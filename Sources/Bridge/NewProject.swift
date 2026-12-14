@@ -98,7 +98,16 @@ struct NewProjectForm: View {
     @State private var packageManager = UserDefaults.standard.string(forKey: "newProjectPackageManager") ?? "npm"
     @State private var openClaude = UserDefaults.standard.object(forKey: "newProjectOpensClaude") as? Bool ?? true
     @State private var gitHub = false
+    @ObservedObject private var accounts = GitHubAccounts.shared
+    @State private var gitHubLogin = GitHubAccounts.shared.startingLogin ?? ""
+    /// An organization of the account, or "" for the account itself.
+    @State private var owner = ""
     @State private var error: String?
+
+    /// The account's organizations, for the Owner picker.
+    private var gitHubAccount: HostAccount {
+        HostAccount.shared(for: GitHosts.gitHub, gitHubLogin: accounts.hasSeveral && !gitHubLogin.isEmpty ? gitHubLogin : nil)
+    }
     @ObservedObject private var agent = AgentStatus.shared
 
     /// The switch is on and there's an agent to open; without one the switch isn't shown.
@@ -152,6 +161,22 @@ struct NewProjectForm: View {
                 }
                 if tools.hasGitHubCLI {
                     PanelSwitch("Create private GitHub repository", isOn: $gitHub)
+                }
+            }
+            // Which account it's created on, with several (the one the list is filtered to, to begin with),
+            // and whether on the account or one of its organizations.
+            if gitHub {
+                HStack(spacing: 12) {
+                    if accounts.hasSeveral {
+                        GitHubAccountPicker(selection: $gitHubLogin)
+                    }
+                    GitHubOwnerPicker(account: gitHubAccount, selection: $owner)
+                        .id(gitHubLogin)
+                }
+                .onAppear { gitHubAccount.load() }
+                .onChange(of: gitHubLogin) {
+                    owner = ""
+                    gitHubAccount.load()
                 }
             }
             // What Create will do, step by step, so nothing that happens after it is a surprise.
@@ -219,7 +244,9 @@ struct NewProjectForm: View {
         isCreating = true
         Task {
             error = await store.createProject(at: path, template: template, packageManager: packageManager,
-                                              openClaude: opening, prompt: prompt, gitHub: gitHub)
+                                              openClaude: opening, prompt: prompt, gitHub: gitHub,
+                                              gitHubLogin: gitHubLogin.isEmpty ? nil : gitHubLogin,
+                                              gitHubOwner: owner.isEmpty ? nil : owner)
             isCreating = false
             if error == nil { dismiss() }
         }
@@ -232,7 +259,11 @@ struct NewProjectForm: View {
         var steps = template == .none
             ? ["Creates \(name) with an empty git repository"]
             : ["Runs \(template.title)'s setup for \(name)", "installs the packages with \(packageManager)", "makes the first commit"]
-        if gitHub { steps.append("creates a private GitHub repository for it") }
+        if gitHub {
+            let place = !owner.isEmpty ? owner : accounts.hasSeveral ? gitHubLogin : ""
+            steps.append(place.isEmpty ? "creates a private GitHub repository for it"
+                : "creates a private repository for it in \(place) on GitHub")
+        }
         if opensAgent { steps.append("opens \(Agent.current.name) in it") }
         let sentence = steps.count > 1 ? steps.dropLast().joined(separator: ", ") + " and " + steps.last! : steps[0]
         let inTerminal = template != .none || gitHub

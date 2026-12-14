@@ -237,7 +237,9 @@ struct CleanUpRepositoriesForm: View {
         let newest = CleanupAssessment.newestCopies(in: store.repos)
         return store.repos.map { repo in
             Item(repo: repo, assessment: .of(repo, newestCopy: newest,
-                                             sessions: BackgroundClaude.shared.sessions(in: repo.path).filter { [.working, .blocked].contains($0.state) }.count))
+                                             sessions: BackgroundClaude.shared.sessions(in: repo.path).filter {
+                                                 [.working, .blocked].contains($0.state) || $0.kind == .interactive
+                                             }.count))
         }
     }
 

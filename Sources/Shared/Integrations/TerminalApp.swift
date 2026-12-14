@@ -16,6 +16,23 @@ public protocol TerminalApp: Sendable {
     func run(scriptAt file: URL, in folder: String, session: String?) -> Bool
     /// Opens a plain shell in `folder`.
     func openShell(in folder: String)
+    /// Brings the tab or pane a process runs in to the front, and the app with it. Blocking. False
+    /// when this terminal can't be told which one (then only the app is brought forward, by the caller).
+    func reveal(_ process: TerminalProcess) -> Bool
+}
+
+/// A process running in a terminal, with what tells which tab or pane it's in.
+public struct TerminalProcess: Sendable {
+    public let pid: Int32
+    public let environment: [String: String]
+    /// Like `/dev/ttys003`.
+    public let tty: String?
+
+    public init(pid: Int32) {
+        self.pid = pid
+        environment = NativeProcess.environment(of: pid) ?? [:]
+        tty = NativeProcess.terminalDevice(of: pid)
+    }
 }
 
 extension TerminalApp {
@@ -23,6 +40,8 @@ extension TerminalApp {
     public var isInstalled: Bool { appURL != nil }
 
     public func scriptPrelude() -> String { "" }
+
+    public func reveal(_ process: TerminalProcess) -> Bool { false }
 
     /// Through a script in this terminal, never Bridge's own: "Open in" names this one.
     public func openShell(in folder: String) {
@@ -60,6 +79,28 @@ public struct AppleTerminal: TerminalApp {
         if isDark { return DevWorkspace.runInTerminal("", in: folder, kind: "terminal", terminal: self) }
         guard let appURL else { return }
         NSWorkspace.shared.open([URL(fileURLWithPath: folder)], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// The tab is found by its tty, the one thing Terminal says about a tab that a process knows too.
+    /// Scripting Terminal from Bridge costs a one-time Automation prompt.
+    public func reveal(_ process: TerminalProcess) -> Bool {
+        guard let tty = process.tty else { return false }
+        return osascript([
+            "on run argv",
+            "tell application id \"\(bundleId)\"",
+            "repeat with w in windows",
+            "repeat with t in tabs of w",
+            "if tty of t is item 1 of argv then",
+            "set selected of t to true",
+            "set index of w to 1",
+            "activate",
+            "return",
+            "end if",
+            "end repeat",
+            "end repeat",
+            "end tell",
+            "end run",
+        ], [tty])
     }
 
     /// Shell lines that give this script's own Terminal tab another profile. Terminal can't be told which
@@ -126,6 +167,52 @@ public struct Rex: TerminalApp {
         }
     }
 
+    /// Rex gives every process in a pane `REX_BLOCK`, the pane's id. The pane's window (a tab) and the
+    /// pane are focused with the CLI, which knows nothing of which session the app shows, so the
+    /// AppleScript side then shows its session and brings Rex forward. The CLI needs the session named
+    /// for every block command: without it, it looks only in the session of the Rex terminal it runs
+    /// in, which Bridge isn't, and says the block isn't found (it worked when tried from a Rex shell).
+    /// So the block's session is looked up session by session. AppleScript's session ids end in the
+    /// CLI's, so the session is shown by that.
+    public func reveal(_ process: TerminalProcess) -> Bool {
+        guard let block = process.environment["REX_BLOCK"], let appURL else { return false }
+        let cli = appURL.appendingPathComponent("Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+        guard FileManager.default.isExecutableFile(atPath: cli.path),
+              let (sessionID, window) = Self.place(of: block, cli: cli) else { return false }
+        if let window { _ = Self.run(cli, ["focus", "-s", sessionID, window]) }
+        guard Self.run(cli, ["block", "focus", "-s", sessionID, block]) == 0 else { return false }
+        return osascript([
+            "on run argv",
+            "tell application id \"\(bundleId)\"",
+            "repeat with s in sessions",
+            "if remote of s is false and id of s ends with item 1 of argv then",
+            "show (contents of s)",
+            "return",
+            "end if",
+            "end repeat",
+            "activate",
+            "end tell",
+            "end run",
+        ], [sessionID])
+    }
+
+    /// The session and window (tab) a block is in, from each session's list of blocks.
+    private static func place(of block: String, cli: URL) -> (session: String, window: String?)? {
+        func json(_ arguments: [String]) -> [String: Any]? {
+            var output = Data()
+            guard run(cli, arguments, output: &output) == 0 else { return nil }
+            return try? JSONSerialization.jsonObject(with: output) as? [String: Any]
+        }
+        let sessions = (json(["ls", "--json"])?["sessions"] as? [[String: Any]] ?? []).compactMap { $0["session_id"] as? String }
+        for session in sessions {
+            let blocks = json(["block", "ls", "-s", session, "--json"])?["blocks"] as? [[String: Any]] ?? []
+            if let match = blocks.first(where: { $0["block_id"] as? String == block }) {
+                return (session, match["window_id"] as? String)
+            }
+        }
+        return nil
+    }
+
     /// The id of the local Rex session labelled `name`, matched without regard to case like AppleScript does.
     private static func sessionID(named name: String, cli: URL) -> String? {
         var output = Data()
@@ -165,8 +252,14 @@ public struct Rex: TerminalApp {
             "-e", "set {cmd, dir, nm} to {item 1 of argv, item 2 of argv, item 3 of argv}",
             "-e", "tell application id \"\(bundleId)\"",
             "-e", "activate",
+            // `show` takes a session, not its name: given the name it did nothing.
             "-e", "if cmd is \"\" then",
-            "-e", "show nm",
+            "-e", "repeat with s in sessions",
+            "-e", "if remote of s is false and name of s is nm then",
+            "-e", "show (contents of s)",
+            "-e", "return",
+            "-e", "end if",
+            "-e", "end repeat",
             "-e", "return",
             "-e", "end if",
             "-e", "if nm is \"\" then",
@@ -241,6 +334,31 @@ public struct ITerm: TerminalApp {
     public func run(scriptAt file: URL, in folder: String, session: String?) -> Bool { open(file, with: self) }
 
     public func openShell(in folder: String) { _ = open(URL(fileURLWithPath: folder), with: self) }
+
+    /// iTerm gives every process `ITERM_SESSION_ID` ("w0t1p0:<unique id>"), and its AppleScript finds
+    /// the session by that id. A one-time Automation prompt.
+    public func reveal(_ process: TerminalProcess) -> Bool {
+        guard let value = process.environment["ITERM_SESSION_ID"], let id = value.split(separator: ":").last else { return false }
+        return osascript([
+            "on run argv",
+            "tell application id \"\(bundleId)\"",
+            "repeat with w in windows",
+            "repeat with t in tabs of w",
+            "repeat with s in sessions of t",
+            "if unique id of s is item 1 of argv then",
+            "select w",
+            "select t",
+            "select s",
+            "activate",
+            "return",
+            "end if",
+            "end repeat",
+            "end repeat",
+            "end repeat",
+            "end tell",
+            "end run",
+        ], [String(id)])
+    }
 }
 
 /// Ghostty runs a script file it's opened with, but always asks first: its author keeps that dialog on
@@ -332,6 +450,12 @@ public struct WezTerm: TerminalApp {
         guard let cli else { return }
         _ = launch(cli, ["start", "--cwd", folder])
     }
+
+    /// WezTerm gives every process `WEZTERM_PANE`, which its CLI activates (with the pane's tab and window).
+    public func reveal(_ process: TerminalProcess) -> Bool {
+        guard let pane = process.environment["WEZTERM_PANE"], let cli else { return false }
+        return runAndWait(cli, ["cli", "activate-pane", "--pane-id", pane])
+    }
 }
 
 /// Kitty takes what to run on its command line; `--single-instance` opens it in the running app as a
@@ -355,6 +479,32 @@ public struct Kitty: TerminalApp {
         guard let cli else { return }
         _ = launch(cli, ["--single-instance", "--directory", folder])
     }
+
+    /// Only with kitty's remote control on (`allow_remote_control`, `listen_on`), which it then
+    /// announces in `KITTY_LISTEN_ON`; its window id is in `KITTY_WINDOW_ID`.
+    public func reveal(_ process: TerminalProcess) -> Bool {
+        guard let window = process.environment["KITTY_WINDOW_ID"], let socket = process.environment["KITTY_LISTEN_ON"],
+              let kitten = appURL?.appendingPathComponent("Contents/MacOS/kitten") else { return false }
+        return runAndWait(kitten, ["@", "--to", socket, "focus-window", "--match", "id:\(window)"])
+    }
+}
+
+/// Runs AppleScript lines through osascript with `arguments` as `argv`, so nothing needs escaping, and
+/// waits for it. Blocking.
+private func osascript(_ lines: [String], _ arguments: [String]) -> Bool {
+    runAndWait(URL(fileURLWithPath: "/usr/bin/osascript"), lines.flatMap { ["-e", $0] } + arguments)
+}
+
+/// Runs a command line to its end, without its output. Blocking; true when it succeeded.
+private func runAndWait(_ executable: URL, _ arguments: [String]) -> Bool {
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = arguments
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return false }
+    process.waitUntilExit()
+    return process.terminationStatus == 0
 }
 
 public enum Terminals {

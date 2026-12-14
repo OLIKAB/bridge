@@ -40,8 +40,17 @@ public enum DevWorkspace {
         var isFolder: ObjCBool = false
         FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
         let folder = isFolder.boolValue ? path : (path as NSString).deletingLastPathComponent
+        // With setup for the folder, a script that runs it, as a terminal opened on a folder runs nothing.
+        if !environmentLines(folder).isEmpty {
+            return runInTerminal("", in: folder, kind: "terminal", terminal: terminal)
+        }
         (terminal ?? Terminals.current)?.openShell(in: folder)
     }
+
+    /// Shell lines run first in a terminal opened for a folder, before the command and staying for the
+    /// shell after it: the app's own setup for that folder (an `export` of what tools there should see).
+    /// Called on the main thread with the folder; empty by default.
+    nonisolated(unsafe) public static var environmentLines: (String) -> [String] = { _ in [] }
 
     /// Runs a command in a new terminal tab or window, for scripts that need a real terminal (curses
     /// screens, prompts). The tab stays in the project with a shell once the command ends.
@@ -54,6 +63,7 @@ public enum DevWorkspace {
         let script = """
             #!/bin/zsh -l
             cd \(quoted(path)) || exit 1
+            \(environmentLines(path).joined(separator: "\n"))
             \(terminal.scriptPrelude())
             clear
             \(command)

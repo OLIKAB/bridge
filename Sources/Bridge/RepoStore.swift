@@ -87,6 +87,7 @@ final class RepoStore: ObservableObject {
     private var searching: Set<String> = []
     /// Forwards each repository's changes, so views of the whole list (the menu bar badge) update too.
     private var repoChanges: [AnyCancellable] = []
+    private var accountChanges: AnyCancellable?
 
     init() {
         // Launch at login is on by default; only enabled once so turning it off sticks.
@@ -98,6 +99,15 @@ final class RepoStore: ObservableObject {
         if hotKeyOn { HotKey.repos.register(); HotKey.servers.register() }
         let paths = UserDefaults.standard.stringArray(forKey: "repositories") ?? []
         setRepos(paths.map(Repository.init))
+        GitHubAccounts.shared.store = self
+        GitHubAccounts.shared.refresh()
+        // Terminals and agents opened in a repository get its GitHub account for `gh`.
+        DevWorkspace.environmentLines = { folder in
+            guard Thread.isMainThread else { return [] }
+            return MainActor.assumeIsolated { GitHubAccounts.shared.terminalLines(for: folder) }
+        }
+        // The list depends on the account switched to and on what's known about the accounts.
+        accountChanges = GitHubAccounts.shared.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         // Marks past their time, or left by repositories no longer in Bridge, are dropped.
         let added = repos.compactMap { repo in repo.addedAt.map { (repo.path, $0) } }
         UserDefaults.standard.set(Dictionary(added, uniquingKeysWith: { a, _ in a }), forKey: RepoNewness.defaultsKey)
@@ -180,22 +190,29 @@ final class RepoStore: ObservableObject {
     /// A repository with a background Claude session waiting for an answer always shows, as that's
     /// where the session is, and a notification about it brings you here.
     var visibleRepos: [Repository] {
-        sortedRepos.filter { isShown($0, favoritesOnly: favoritesOnly, hideUncolored: hideUncolored, hideInactive: hideInactive) }
+        let account = GitHubAccounts.shared.shownLogin
+        return sortedRepos.filter {
+            isShown($0, favoritesOnly: favoritesOnly, hideUncolored: hideUncolored, hideInactive: hideInactive, account: account)
+        }
     }
 
-    private func isShown(_ repo: Repository, favoritesOnly: Bool, hideUncolored: Bool, hideInactive: Bool) -> Bool {
-        ((!favoritesOnly || repo.isFavorite) && (!hideUncolored || repo.color != nil) && (!hideInactive || repo.server.isActive))
+    /// `account`: only that GitHub account's repositories (`GitHubAccounts`), nil for every account's.
+    private func isShown(_ repo: Repository, favoritesOnly: Bool, hideUncolored: Bool, hideInactive: Bool, account: String?) -> Bool {
+        ((!favoritesOnly || repo.isFavorite) && (!hideUncolored || repo.color != nil) && (!hideInactive || repo.server.isActive)
+            && (account == nil || GitHubAccountChoice.shows(listAccount: GitHubAccounts.shared.listAccount(for: repo), shown: account)))
             || BackgroundClaude.shared.sessions(in: repo.path).contains { $0.state == .blocked }
     }
 
-    var isFiltering: Bool { favoritesOnly || hideUncolored || hideInactive }
+    var isFiltering: Bool { favoritesOnly || hideUncolored || hideInactive || GitHubAccounts.shared.shownLogin != nil }
 
     /// Whether turning on one more "Show only" filter (with those already on) would leave something to
     /// show. The menu disables the filters that would empty the list: an empty list looked broken.
-    func showsAny(favoritesOnly: Bool? = nil, hideUncolored: Bool? = nil, hideInactive: Bool? = nil) -> Bool {
-        repos.contains {
+    /// `account` is the account filter to try (`GitHubAccountFilter`).
+    func showsAny(favoritesOnly: Bool? = nil, hideUncolored: Bool? = nil, hideInactive: Bool? = nil, account: String? = nil) -> Bool {
+        let account = account ?? GitHubAccounts.shared.shownLogin
+        return repos.contains {
             isShown($0, favoritesOnly: favoritesOnly ?? self.favoritesOnly, hideUncolored: hideUncolored ?? self.hideUncolored,
-                    hideInactive: hideInactive ?? self.hideInactive)
+                    hideInactive: hideInactive ?? self.hideInactive, account: account)
         }
     }
 
@@ -354,7 +371,10 @@ final class RepoStore: ObservableObject {
         if !repos.contains(where: { $0.path == root }) {
             let repo = Repository(path: root)
             if markNew { repo.markNew() }
-            setRepos(repos + [repo])
+            // Before it's listed, so it doesn't show in another account's list and vanish from this one.
+            if markNew { await GitHubAccounts.shared.placeNew(repo) }
+            // Added meanwhile by another call: once is enough.
+            if !repos.contains(where: { $0.path == root }) { setRepos(repos + [repo]) }
             if markNew { reveal(root) }
         }
         selectedPath = root
@@ -483,7 +503,8 @@ final class RepoStore: ObservableObject {
     /// setup, GitHub or Claude runs as one script in Terminal, so its questions can be answered and its
     /// errors are seen, and Claude only starts once everything is installed. Returns an error message.
     func createProject(at path: String, template: ProjectTemplate, packageManager: String,
-                       openClaude: Bool, prompt: String?, gitHub: Bool) async -> String? {
+                       openClaude: Bool, prompt: String?, gitHub: Bool, gitHubLogin: String? = nil,
+                       gitHubOwner: String? = nil) async -> String? {
         let parent = (path as NSString).deletingLastPathComponent
         let name = (path as NSString).lastPathComponent
         if template == .none, !gitHub {
@@ -514,7 +535,17 @@ final class RepoStore: ObservableObject {
         }
         if gitHub {
             let push = template == .none ? "" : " --push"
-            steps += [DevWorkspace.say("Creating the GitHub repository"), "gh repo create \(q) --private --source .\(push)"]
+            // With several accounts, created and pushed as the one picked (`GitHubAccounts`).
+            let accounts = GitHubAccounts.shared
+            var gh = "gh"
+            if let gitHubLogin, accounts.hasSeveral {
+                await accounts.prepare(gitHubLogin, forPath: path)
+                steps += accounts.configLines(for: gitHubLogin)
+                gh = accounts.ghCommand(for: gitHubLogin)
+            }
+            // In an organization as owner/name; on the account itself as the name alone.
+            let repository = DevWorkspace.quoted(gitHubOwner.map { "\($0)/\(name)" } ?? name)
+            steps += [DevWorkspace.say("Creating the GitHub repository"), "\(gh) repo create \(repository) --private --source .\(push)"]
         }
         if openClaude { steps.append(DevWorkspace.agentCommand(prompt: prompt)) }
         DevWorkspace.runInTerminal(steps.joined(separator: " && "), in: parent, kind: "new-\(name)", rexSession: name)
@@ -552,7 +583,8 @@ final class RepoStore: ObservableObject {
     /// Through the host's command line when it's installed (gh and glab set up a fork's `upstream`
     /// remote too), otherwise plain git for a URL. Returns an error message.
     /// `listed: false` leaves it out of `cloning`, for clones shown together in one row (`RepoImport`).
-    func clone(_ repository: String, to path: String, host: (any GitHost)? = nil, listed: Bool = true) async -> String? {
+    /// On GitHub it's cloned as `gitHubLogin`, or else the account the owner belongs to (`GitHubAccounts`).
+    func clone(_ repository: String, to path: String, host: (any GitHost)? = nil, gitHubLogin: String? = nil, listed: Bool = true) async -> String? {
         guard !FileManager.default.fileExists(atPath: path) else {
             return "\((path as NSString).abbreviatingWithTildeInPath) already exists"
         }
@@ -567,7 +599,11 @@ final class RepoStore: ObservableObject {
         // A plain URL works without the host's command line; owner/name typed as a URL goes to GitHub, as before.
         let isURL = repository.contains("://") || repository.hasPrefix("git@")
         let host = host ?? (isURL ? GitHosts.host(for: URL(string: repository)) : GitHosts.gitHub)
-        let cli = await Task.detached { host.map { HostCLI(host: $0) } }.value
+        let accounts = GitHubAccounts.shared
+        let login = host?.id == GitHosts.gitHub.id ? gitHubLogin ?? accounts.account(forRepository: repository) : nil
+        let cli: HostCLI? = if let host {
+            host.id == GitHosts.gitHub.id ? await accounts.cli(for: login) : await Task.detached { HostCLI(host: host) }.value
+        } else { nil }
         let result = if let host, let cli, cli.isInstalled || !isURL {
             await cli.run(host.cloneArguments(repository, to: path), in: parent, timeout: 1800)
         } else {
@@ -577,6 +613,8 @@ final class RepoStore: ObservableObject {
             let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return message.isEmpty ? "Couldn't clone \(repository)" : message
         }
+        // Picked by hand: kept for the clone, which then pushes as the account it was cloned with.
+        if let gitHubLogin, accounts.hasSeveral { await accounts.prepare(gitHubLogin, forPath: path) }
         return await add(path, markNew: listed)
     }
 

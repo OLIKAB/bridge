@@ -334,7 +334,9 @@ final class RepoImport: ObservableObject {
     private func loadHosted(_ host: any GitHost) {
         hostStates[host.id] = .loading
         Task {
-            let cli = await Task.detached { HostCLI(host: host) }.value
+            // On GitHub the default account's (gh's active one may be another).
+            let cli = host.id == GitHosts.gitHub.id ? await GitHubAccounts.shared.cli(for: nil)
+                : await Task.detached { HostCLI(host: host) }.value
             guard cli.isInstalled else {
                 hostStates[host.id] = .needsLogin(installed: false)
                 return
@@ -345,7 +347,23 @@ final class RepoImport: ObservableObject {
             }
             logins[host.id] = login
             do {
-                hostedRepos[host.id] = try await host.repositories(cli)
+                var repos = try await host.repositories(cli)
+                // Every GitHub account's, each listed once: the default account's first, then the others',
+                // kept with the account they're cloned as.
+                let accounts = GitHubAccounts.shared
+                if host.id == GitHosts.gitHub.id, accounts.hasSeveral {
+                    let defaultLogin = accounts.defaultLogin
+                    var listed = Set(repos.map { $0.name.lowercased() })
+                    for other in accounts.logins.map(\.login) where other != defaultLogin {
+                        let otherCLI = await accounts.cli(for: other)
+                        guard let theirs = try? await host.repositories(otherCLI) else { continue }
+                        for var repo in theirs where listed.insert(repo.name.lowercased()).inserted {
+                            repo.account = other
+                            repos.append(repo)
+                        }
+                    }
+                }
+                hostedRepos[host.id] = repos
                 hostStates[host.id] = .loaded
             } catch {
                 hostStates[host.id] = .failed(error.localizedDescription)
@@ -567,7 +585,7 @@ final class RepoImport: ObservableObject {
         if FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) {
             return await store.add(path)
         }
-        return await store.clone(repo.name, to: path, host: host, listed: false)
+        return await store.clone(repo.name, to: path, host: host, gitHubLogin: repo.account, listed: false)
     }
 }
 

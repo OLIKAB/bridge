@@ -720,7 +720,7 @@ private struct RepoRow: View {
             ShortcutStrip(repo: repo, options: options, popover: $popover)
         }
         if !sessions.isEmpty {
-            ClaudeSessionList(sessions: sessions)
+            ClaudeSessionList(sessions: sessions, repoPath: repo.path)
         }
     }
 
@@ -742,7 +742,18 @@ private struct RepoRow: View {
         var parts = [summary]
         if let stats = repo.lineStats, stats.added + stats.removed > 0 { parts.append("+\(stats.added) −\(stats.removed) lines") }
         if let folder = repo.folderNameIfDifferent { parts.append("folder \(folder)") }
+        if !parts.allSatisfy(\.isEmpty), let account = pushesAs { parts.append(account) }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// "pushes as work-account", with several GitHub accounts: the row's mark shows only the accounts
+    /// other than the default, so the open row says which one it is for every repository on GitHub.
+    /// Read, not observed: it's read again whenever the open row redraws.
+    private var pushesAs: String? {
+        let accounts = GitHubAccounts.shared
+        guard accounts.hasSeveral, repo.host?.id == GitHosts.gitHub.id, let login = accounts.account(for: repo) else { return nil }
+        // Over SSH the key pushes; the account is only what pull requests are looked up as.
+        return accounts.overSSH.contains(repo.path) ? "pushes with your SSH key" : "pushes as \(login)"
     }
 
     /// Empty when nothing is going on: "Up to date" said nothing the dimmed row didn't.
@@ -767,6 +778,7 @@ private struct RepoRow: View {
     private var quietLine: String {
         var text = repo.remote == nil ? "Local only, on \(repo.currentBranch)" : "Up to date on \(repo.currentBranch)"
         if let fetched = repo.lastFetched { text += ", fetched \(fetched.relative)" }
+        if let account = pushesAs { text += ", \(account)" }
         return text
     }
 
@@ -1346,6 +1358,10 @@ struct SettingsMenu: View {
                         .disabled(!store.hideUncolored && !store.showsAny(hideUncolored: true))
                     Toggle("Repositories with a running server", isOn: $store.hideInactive)
                         .disabled(!store.hideInactive && !store.showsAny(hideInactive: true))
+                    if GitHubAccounts.shared.hasSeveral {
+                        Divider()
+                        GitHubAccountFilter(store: store)
+                    }
                 }
                 Toggle("Show in groups", isOn: $groups.showsGroups)
                 Divider()

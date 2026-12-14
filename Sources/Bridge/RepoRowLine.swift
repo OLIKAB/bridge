@@ -178,6 +178,8 @@ struct RepoRowLine: View {
                     .font(.system(.body, weight: .semibold))
                     .foregroundStyle(isQuiet ? .secondary : .primary)
                     .lineLimit(1)
+                RepoAccountMark(repo: repo)
+                    .opacity(isQuiet ? 0.5 : 1)
                 if repo.isNew { NewRepoDot() }
                 if repo.isMissing {
                     Text("Folder not found").font(.caption).foregroundStyle(.red)
@@ -197,7 +199,18 @@ struct RepoRowLine: View {
             if repo.activity != nil {
                 ProgressView().controlSize(.mini)
             }
-            if let mark = sessionMark { SessionMarkView(mark: mark) }
+            // The agent's logo with the state that needs you most, as on each session in the open row,
+            // and how many sessions there are when more than one: a folded row says an agent is at work
+            // here, and which, without opening it.
+            if let mark = sessionMark {
+                HStack(spacing: 3) {
+                    SessionAgentMark(mark: mark, size: 12)
+                    if sessions.count > 1 {
+                        Text(verbatim: String(sessions.count))
+                            .foregroundStyle(mark == .blocked ? Color.orange : Color.secondary)
+                    }
+                }
+            }
             // Always there (empty while zero), so a count that drops to zero can roll down and fade.
             // A status not read yet counts as nothing to show.
             let status = repo.status
@@ -212,19 +225,29 @@ struct RepoRowLine: View {
         .fixedSize()
     }
 
-    /// One mark for the repository's background Claude sessions, the one that needs you most.
+    /// One mark for the repository's Claude sessions, background and open in a terminal, the one that
+    /// needs you most. A session only open at its prompt comes last, in grey.
     private var sessionMark: SessionMark? {
         if isStartingSession { return .working }
         if sessions.contains(where: { $0.state == .blocked }) { return .blocked }
         if sessions.contains(where: { $0.state == .failed }) { return .failed }
         if sessions.contains(where: { $0.state == .working }) { return .working }
         if sessions.contains(where: { $0.state == .done }) { return .done }
+        if sessions.contains(where: { $0.state == .idle }) { return .idle }
         return nil
     }
 
     private var actions: some View {
         // Room between Pull and Push so the two bezels don't run together; icon buttons have their own margin.
         HStack(spacing: 4) {
+            // The changes stay under the pointer: unlike ↑/↓, which Push and Pull stand for here,
+            // nothing among the buttons says they're there. Same look as at rest.
+            if !repo.isMissing, let files = repo.status?.files.count, files > 0 {
+                Text("\(Image(systemName: "pencil")) \(files)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 4)
+            }
             if repo.isMissing {
                 Button("Locate…") { Task { repo.error = await store.locateWithPanel(repo) } }
                 Button("Remove from Bridge") { store.remove(repo) }
@@ -250,7 +273,8 @@ struct RepoRowLine: View {
                     // The first `claude --bg` can take a while to start Claude Code's service; without this nothing seems to happen.
                     ProgressView().controlSize(.small).frame(width: 24, height: 22)
                 } else if options.agent.isInstalled {
-                    AgentButton(repo: repo, options: options, popover: $popover, prompt: prompt)
+                    AgentButton(repo: repo, options: options, popover: $popover, prompt: prompt,
+                                sessionMark: sessionMark, sessionCount: sessions.count)
                 }
             }
             if let isExpanded {
@@ -299,6 +323,20 @@ struct RepoNotices: View {
             }
             .font(.caption)
             .revealsGently(when: repo.errorJustShown)
+        }
+        // GitHub turned the account away, and another of the user's accounts can push here.
+        if let suggestion = repo.accountSuggestion {
+            HStack(spacing: 8) {
+                Text("\(suggestion.login) has access to this repository.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("Use \(suggestion.login)") { Task { await repo.useSuggestedAccount() } }
+                    .controlSize(.small)
+                    .prominentButton()
+                IconButton(systemName: "xmark", help: "Dismiss") { repo.dismissAccountSuggestion() }
+            }
+            .revealsGently()
         }
         if let prompt = repo.untrustedPrompt {
             UntrustedFolderNotice(repo: repo, prompt: prompt)
@@ -351,6 +389,7 @@ struct NoMatchingRepos: View {
                 store.favoritesOnly = false
                 store.hideUncolored = false
                 store.hideInactive = false
+                GitHubAccounts.shared.shownAccount = nil
             }
             .controlSize(.small)
         }
@@ -370,29 +409,60 @@ struct AgentButton: View {
     @Binding var popover: RepoPopover?
     /// Read when clicked, so the button doesn't observe the prompt.
     var prompt: () -> String? = { nil }
+    /// The repository's sessions together, as its resting line shows them (`RepoRowLine.sessionMark`).
+    var sessionMark: SessionMark? = nil
+    var sessionCount = 0
 
     private var canRunInBackground: Bool { options.agent.can(.background) }
+
+    private func run() {
+        if ModifierKeys.shared.option && canRunInBackground {
+            // With a prompt typed it starts right away; without one there's nothing to run yet.
+            if let prompt = prompt() {
+                Task { await BackgroundClaude.shared.start(prompt, in: repo) }
+            } else {
+                popover = .background
+            }
+        } else {
+            DevWorkspace.openAgentInTerminal(repo.path, prompt: prompt())
+        }
+    }
 
     private var help: String {
         var help = "Open \(options.agent.name)" + (options.withChrome ? " with Chrome" : "") + " in \(options.terminalName)"
         if options.hasPrompt { help += " and run the prompt above" }
+        // The mark the button is drawn as has no words of its own.
+        if sessionCount > 0 { help += "\n" + (sessionCount == 1 ? "1 session here" : "\(sessionCount) sessions here") + ", listed when the row opens" }
         if canRunInBackground { help += "\n⌥-click to run it in the background instead" }
         help += "\nRight-click to switch agent"
         return help
     }
 
     var body: some View {
-        IconButton(image: Agent.current.logo, help: help, hoverTint: Agent.current.tint, isHighlighted: options.hasPrompt,
-                   badge: options.withChrome ? Logo.chrome : nil) {
-            if ModifierKeys.shared.option && canRunInBackground {
-                // With a prompt typed it starts right away; without one there's nothing to run yet.
-                if let prompt = prompt() {
-                    Task { await BackgroundClaude.shared.start(prompt, in: repo) }
-                } else {
-                    popover = .background
+        Group {
+            if let sessionMark, !options.hasPrompt {
+                // With sessions here, the button is drawn as the resting line's session mark (the logo
+                // with their state, and their number), so what the row said at rest doesn't vanish under
+                // the pointer: the same mark, now a button. Chrome's badge gives way to the state's.
+                Button(action: run) {
+                    HStack(spacing: 3) {
+                        SessionAgentMark(mark: sessionMark, size: 12)
+                        if sessionCount > 1 {
+                            Text(verbatim: String(sessionCount))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(sessionMark == .blocked ? Color.orange : Color.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 24, minHeight: 22)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.panel)
+                .panelTooltip(help)
+                .accessibilityLabel("Open \(options.agent.name)")
             } else {
-                DevWorkspace.openAgentInTerminal(repo.path, prompt: prompt())
+                IconButton(image: Agent.current.logo, help: help, hoverTint: Agent.current.tint, isHighlighted: options.hasPrompt,
+                           badge: options.withChrome ? Logo.chrome : nil, action: run)
             }
         }
         .contextMenu {
@@ -434,6 +504,7 @@ struct RepoContextMenu: View {
             OpenInMenuItems(path: repo.path)
         }
         GitHubMenuItems(repo: repo) { popover = .publish }
+        GitHubAccountMenu(repo: repo)
         if !repo.isMissing {
             Menu("Switch branch") { BranchMenuItems(repo: repo, store: store) }
         }
