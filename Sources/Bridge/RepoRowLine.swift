@@ -115,8 +115,9 @@ struct RepoRowLine: View {
     }
 
     /// Nothing going on: no changes or commits to move, no app running, no Claude session, nothing wrong.
+    /// A new repository isn't dimmed either, or the row just added would be the hardest one to find.
     private var isQuiet: Bool {
-        !isActive && !isSelected && !repo.isMissing && repo.error == nil && !repo.needsAgentLogin && repo.activity == nil
+        !isActive && !isSelected && !repo.isNew && !repo.isMissing && repo.error == nil && !repo.needsAgentLogin && repo.activity == nil
             && !repo.hasLocalWork && (repo.status?.behind ?? 0) == 0 && !server.isActive && sessions.isEmpty
     }
 
@@ -177,6 +178,7 @@ struct RepoRowLine: View {
                     .font(.system(.body, weight: .semibold))
                     .foregroundStyle(isQuiet ? .secondary : .primary)
                     .lineLimit(1)
+                if repo.isNew { NewRepoDot() }
                 if repo.isMissing {
                     Text("Folder not found").font(.caption).foregroundStyle(.red)
                 } else if !["main", "master"].contains(repo.currentBranch) {

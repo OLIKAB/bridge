@@ -11,6 +11,18 @@ CREATE TABLE IF NOT EXISTS pings (
 
 CREATE INDEX IF NOT EXISTS pings_id ON pings (id, day);
 
+-- Feedback from the app's Send feedback page. Only what the tester wrote, an email if they gave one,
+-- and the system details if they left them on. No IP address or install id.
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL,        -- yyyy-mm-dd, UTC
+    kind TEXT NOT NULL,       -- bug, idea or other
+    message TEXT NOT NULL,
+    email TEXT,               -- only when given, for a reply
+    details TEXT NOT NULL,    -- JSON: bridge, macOS, mac, arch, agent, agentVersion, terminal, repositories, tab
+    issue TEXT                -- the GitHub issue's URL once filed
+);
+
 -- Downloads through bridge.olikab.com/download, counted per day. Nothing about who downloaded.
 CREATE TABLE IF NOT EXISTS downloads (
     day TEXT NOT NULL PRIMARY KEY,  -- yyyy-mm-dd, UTC

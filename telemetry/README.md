@@ -15,6 +15,22 @@ npx wrangler deploy                          # prints the URL, https://bridge-us
 
 Then set the endpoint in `build.sh` (`USAGE_PING_URL`, ending in `/ping`) and release a new version. Copies built without it send nothing.
 
+## Feedback
+
+`POST /feedback` takes what testers send from Send feedback… in either tab's ⋯ menu (`Sources/Bridge/Feedback.swift`): the kind (bug, idea, other), the message, an email only if they gave one, and system details (Bridge and macOS version, Mac model, agent, terminal, number of repositories) only while that switch is on. No IP address or install id is stored; the `FEEDBACK_LIMITER` binding allows five a minute per IP address, counted in memory. Each one is kept in the `feedback` table, then filed as an issue in `FEEDBACK_REPO` (`wrangler.toml`, a private repository) labelled `feedback`, its kind and the version. The app sends to the ping's address with `/feedback` in place of `/ping`, so there's nothing more to set in `build.sh`.
+
+Set up once:
+
+```sh
+cd telemetry
+npx wrangler d1 execute bridge-usage --remote --file schema.sql   # adds the feedback table
+gh repo create OLIKAB/bridge-feedback --private
+npx wrangler secret put GITHUB_TOKEN   # fine-grained token for bridge-feedback only, Issues: read and write
+npx wrangler deploy
+```
+
+Without `GITHUB_TOKEN` feedback is still kept in D1; `/stats` counts it, and what wasn't filed as `notFiled`.
+
 ## Read the numbers
 
 ```sh

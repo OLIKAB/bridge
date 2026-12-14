@@ -321,7 +321,10 @@ private struct PromptBar: View {
             .map(\.path)
         guard let index = order.firstIndex(of: repo.path) else { return }
         let next = order[min(max(index + step, 0), order.count - 1)]
-        if next != repo.path { store.selectedPath = next }
+        if next != repo.path {
+            store.selectedPath = next
+            store.selected?.markSeen()
+        }
     }
 }
 
@@ -708,7 +711,8 @@ private struct RepoSidebar: View {
                         .accessibilityHidden(true)
                 }
 
-            List(selection: Binding(get: { store.selected?.path }, set: { if let path = $0 { store.selectedPath = path } })) {
+            // Picked here, a new repository has been found (`RepoNewness`); not when the store selects it by itself.
+            List(selection: Binding(get: { store.selected?.path }, set: { if let path = $0 { store.selectedPath = path; store.selected?.markSeen() } })) {
                 let shown = shownRepos
                 // The panel's groups as sidebar sections, folded as they are in the panel's Repos tab
                 // (the sidebar's own disclosure, shown under the pointer), with the same menu.
@@ -757,11 +761,31 @@ private struct RepoSidebar: View {
 
     private func rows(_ section: GroupSection<Repository>) -> some View {
         let options = RepoRowOptions(store: store, agent: agent, withPrompt: false)
+        let groupsShown = !section.isOnly
+        // The sidebar's own rearranging, as in Finder's and Mail's: drag a row and the others make room.
+        // Within a section that's `onMove`; from another section the row brings its path (`itemProvider`)
+        // and lands with `onInsert`. Either way it ends where the panel's drag does (`RepoStore.place`),
+        // so the sorting decides how far it can go.
         return ForEach(section.items) { repo in
             SidebarRow(repo: repo, store: store, options: options, sessions: claude.sessions(in: repo.path),
                        isStartingSession: claude.isStarting(in: repo.path), isSelected: store.selected?.path == repo.path)
-                .groupRow(GroupDragItem(kind: .repo, key: repo.path), title: repo.displayName, in: section)
+                .itemProvider { GroupDragItem(kind: .repo, key: repo.path).itemProvider }
                 .tag(repo.path)
+        }
+        .onMove { from, to in
+            guard let index = from.first else { return }
+            let repo = section.items[index]
+            let rows = section.items.filter { $0 !== repo }
+            store.place(repo, into: section.name, groupsShown: groupsShown, among: rows, at: to > index ? to - 1 : to)
+        }
+        .onInsert(of: [.bridgeGroupItem]) { index, providers in
+            for provider in providers {
+                GroupDragItem.load(from: provider) { item in
+                    guard item.kind == .repo, let repo = store.repos.first(where: { $0.path == item.key }) else { return }
+                    let rows = section.items.filter { $0 !== repo }
+                    store.place(repo, into: section.name, groupsShown: groupsShown, among: rows, at: min(index, rows.count))
+                }
+            }
         }
     }
 }

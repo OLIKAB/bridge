@@ -12,6 +12,8 @@ enum PanelPage: Hashable {
     /// row: a field in a popover is drawn dark, unlike the panel's on its glass, and the form had grown
     /// (apps, scripts, the agent's search) past what a popover holds well.
     case startCommand(path: String)
+    /// Send feedback (`FeedbackForm`), from either tab's ⋯ menu.
+    case feedback
 
     var title: String {
         switch self {
@@ -23,6 +25,7 @@ enum PanelPage: Hashable {
         case .setup: "Set up Bridge"
         // The repository's name, as the page is about that one and says so nowhere else.
         case .startCommand(let path): "Start \((path as NSString).lastPathComponent)"
+        case .feedback: "Send feedback"
         }
     }
 }
@@ -73,6 +76,7 @@ struct PanelPageContent: View {
             if let repo = store.repos.first(where: { $0.path == path }) {
                 StartCommandEditor(repo: repo, dismiss: close)
             }
+        case .feedback: FeedbackForm(store: store, dismiss: close)
         }
     }
 }

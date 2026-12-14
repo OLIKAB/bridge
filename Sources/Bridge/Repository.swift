@@ -129,6 +129,24 @@ final class Repository: ObservableObject, Identifiable {
         }
     }
 
+    /// When it was added, while it counts as new (`RepoNewness`); nil once opened. Kept by path like
+    /// the color, so it survives a relaunch.
+    @Published private(set) var addedAt: Date? {
+        didSet {
+            guard addedAt != oldValue else { return }
+            var all = UserDefaults.standard.dictionary(forKey: RepoNewness.defaultsKey) as? [String: Date] ?? [:]
+            all[path] = addedAt
+            UserDefaults.standard.set(all, forKey: RepoNewness.defaultsKey)
+        }
+    }
+
+    var isNew: Bool { RepoNewness.isNew(addedAt: addedAt) }
+
+    func markNew() { addedAt = Date() }
+
+    /// Opened in the panel or picked in the window: it has been found, so it's no longer new.
+    func markSeen() { if addedAt != nil { addedAt = nil } }
+
     /// Free-form notes about the project. Kept in Application Support rather than in the
     /// repository, so they never show up as changes or get committed by accident.
     @Published var notes: String {
@@ -176,6 +194,9 @@ final class Repository: ObservableObject, Identifiable {
         let colors = UserDefaults.standard.dictionary(forKey: "repositoryColors") as? [String: String]
         color = colors?[path].flatMap(RepoColor.init)
         isFavorite = (UserDefaults.standard.dictionary(forKey: "repositoryFavorites") as? [String: Bool])?[path] ?? false
+        let added = (UserDefaults.standard.dictionary(forKey: RepoNewness.defaultsKey) as? [String: Date])?[path]
+        // One past its time is forgotten rather than kept around.
+        addedAt = RepoNewness.isNew(addedAt: added) ? added : nil
         notes = (try? String(contentsOf: Self.notesURL(for: path), encoding: .utf8)) ?? ""
         skills = (UserDefaults.standard.dictionary(forKey: "repositorySkills") as? [String: [String]])?[path] ?? []
         let start = (UserDefaults.standard.dictionary(forKey: "repositoryStartCommands") as? [String: [String: Any]])?[path]

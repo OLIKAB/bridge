@@ -98,6 +98,7 @@ final class PanelState: ObservableObject {
                 case "page:newProject": state.open(.newProject)
                 case "page:setup": state.open(.setup)
                 case "page:settings": state.open(.settings)
+                case "page:feedback": state.open(.feedback)
                 case "tab:repos": state.tab = .repos
                 case "tab:servers": state.tab = .servers
                 case _ where command.hasPrefix("expand:"):

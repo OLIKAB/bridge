@@ -242,7 +242,7 @@ final class RepoImport: ObservableObject {
                 let new = found.filter { !seen.contains($0.path) && note(for: $0) == nil }
                 markSeen(found)
                 if !new.isEmpty {
-                    addLocal(new)
+                    addLocal(new, markNew: true)
                     addedAutomatically = new.map(\.name)
                 }
             }
@@ -454,11 +454,12 @@ final class RepoImport: ObservableObject {
     /// leaves a list of groups to open rather than a wall of rows.
     private static let foldedGroupSize = 6
 
-    private func addLocal(_ repos: [FoundRepo]) {
+    /// `markNew` for the hourly search's, which come in unseen (`RepoNewness`); not for what's ticked here.
+    private func addLocal(_ repos: [FoundRepo], markNew: Bool = false) {
         guard let store else { return }
         let groups = localGroups
         let existing = Set(RepoGroups.shared.names)
-        store.addRoots(repos.map(\.path))
+        store.addRoots(repos.map(\.path), markNew: markNew)
         for repo in repos {
             if let group = groups[repo.path] { RepoGroups.shared.setGroup(group, ofRepo: repo.path) }
         }

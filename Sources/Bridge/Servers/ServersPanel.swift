@@ -47,6 +47,7 @@ struct ServersPanel: View {
                         // One settings page for both tabs, in the Repos tab (`SettingsPage`).
                         Button("Settings…") { PanelState.shared.open(.settings) }
                             .keyboardShortcut(",", modifiers: .command)
+                        Button("Send feedback…") { PanelState.shared.open(.feedback) }
                         Button("Quit Bridge") { NSApp.terminate(nil) }
                     }
                     .padding(.leading, 4)

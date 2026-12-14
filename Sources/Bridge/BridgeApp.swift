@@ -148,7 +148,10 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private var requiredWidth = MainLayout.minWidth
 
     func show(_ store: RepoStore, selecting repo: Repository? = nil) {
-        if let repo { store.selectedPath = repo.path }
+        if let repo {
+            store.selectedPath = repo.path
+            repo.markSeen()
+        }
         if window == nil {
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 1400, height: 780),

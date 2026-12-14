@@ -240,6 +240,25 @@ struct GroupDragItem: Codable, Transferable {
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: .bridgeGroupItem)
     }
+
+    /// For a `List` row's `itemProvider`, which the sidebar's `onInsert` reads; only within Bridge.
+    var itemProvider: NSItemProvider {
+        let provider = NSItemProvider()
+        let data = try? JSONEncoder().encode(self)
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.bridgeGroupItem.identifier, visibility: .ownProcess) { done in
+            done(data, nil)
+            return nil
+        }
+        return provider
+    }
+
+    /// Reads the item back from a drop and hands it over on the main thread.
+    static func load(from provider: NSItemProvider, _ done: @escaping @MainActor (GroupDragItem) -> Void) {
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.bridgeGroupItem.identifier) { data, _ in
+            guard let data, let item = try? JSONDecoder().decode(GroupDragItem.self, from: data) else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(item) } }
+        }
+    }
 }
 
 extension View {
@@ -285,9 +304,6 @@ private struct GroupDropTarget: ViewModifier {
                 }
             }
             .dropDestination(for: GroupDragItem.self) { items, _ in
-                // A repository row's drag (`RepoDrag`) ends here too when dropped on a header.
-                RepoDrag.shared.dragging = nil
-                RepoDrag.shared.clear()
                 return groups.drop(items.filter { $0.kind == kind }, into: group)
             } isTargeted: { groups.setHovering(group, $0) }
     }

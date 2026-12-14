@@ -98,6 +98,9 @@ final class RepoStore: ObservableObject {
         if hotKeyOn { HotKey.repos.register(); HotKey.servers.register() }
         let paths = UserDefaults.standard.stringArray(forKey: "repositories") ?? []
         setRepos(paths.map(Repository.init))
+        // Marks past their time, or left by repositories no longer in Bridge, are dropped.
+        let added = repos.compactMap { repo in repo.addedAt.map { (repo.path, $0) } }
+        UserDefaults.standard.set(Dictionary(added, uniquingKeysWith: { a, _ in a }), forKey: RepoNewness.defaultsKey)
 
         fetchTimer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -340,27 +343,47 @@ final class RepoStore: ObservableObject {
 
     // MARK: Adding and removing
 
-    /// Adds the repository containing `path`. Returns an error message if it isn't one.
+    /// Adds the repository containing `path`. Returns an error message if it isn't one. Marked as new
+    /// and shown in the panel (`RepoNewness`) unless `markNew` is false, for clones ticked on Find
+    /// repositories, which were just picked and come in several at a time.
     @discardableResult
-    func add(_ path: String) async -> String? {
+    func add(_ path: String, markNew: Bool = true) async -> String? {
         let result = await Git.run(["rev-parse", "--show-toplevel"], in: path)
         guard result.succeeded else { return "\((path as NSString).lastPathComponent) is not a git repository" }
         let root = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         if !repos.contains(where: { $0.path == root }) {
-            setRepos(repos + [Repository(path: root)])
+            let repo = Repository(path: root)
+            if markNew { repo.markNew() }
+            setRepos(repos + [repo])
+            if markNew { reveal(root) }
         }
         selectedPath = root
         return nil
     }
 
+    /// Shows a repository just added in the panel: its section opened if folded, and the list
+    /// scrolled to it with the row picked, as the Cloning or Setting up row it replaces was at the
+    /// top and the repository itself lands in its alphabetical place.
+    private func reveal(_ path: String) {
+        let groups = RepoGroups.shared
+        let group = groups.group(ofRepo: path)
+        if groups.isCollapsed(group, in: .repos) { groups.toggleCollapsed(group, in: .repos) }
+        // After the list has laid out the new row, or there's nothing to scroll to.
+        DispatchQueue.main.async { ExpandedRepo.shared.selected = path }
+    }
+
     /// Adds repository roots found by a search (`RepoImport`), all at once, so the list is sorted and
-    /// saved once rather than once per repository. Returns how many were new.
+    /// saved once rather than once per repository. Returns how many were new. `markNew` for those
+    /// added without the user picking them (the hourly search), so they can tell what came in.
     @discardableResult
-    func addRoots(_ paths: [String]) -> Int {
+    func addRoots(_ paths: [String], markNew: Bool = false) -> Int {
         let known = Set(repos.map(\.path))
         var seen = Set<String>()
         let new = paths.filter { !known.contains($0) && seen.insert($0).inserted }
-        if !new.isEmpty { setRepos(repos + new.map(Repository.init)) }
+        guard !new.isEmpty else { return 0 }
+        let added = new.map(Repository.init)
+        if markNew { added.forEach { $0.markNew() } }
+        setRepos(repos + added)
         return new.count
     }
 
@@ -382,7 +405,8 @@ final class RepoStore: ObservableObject {
                                       groups: RepoGroups.shared.snapshot(ofRepos: paths),
                                       wasSelected: selectedPath.flatMap { paths.contains($0) ? $0 : nil })
         }
-        for repo in removed { repo.server.terminate() }
+        // Unlike its color and star, Undo doesn't bring the mark back: it was seen, if only to remove it.
+        for repo in removed { repo.server.terminate(); repo.markSeen() }
         RepoGroups.shared.forgetRepos(paths)
         RepoImport.shared.markSeen(paths: paths)
         setRepos(repos.filter { !paths.contains($0.path) })
@@ -392,10 +416,7 @@ final class RepoStore: ObservableObject {
     /// Finds git repositories up to three levels below `folder` and adds them all.
     func scan(_ folder: String) async -> Int {
         let found = await Task.detached { Self.findRepositories(in: URL(fileURLWithPath: folder), depth: 3) }.value
-        let known = Set(repos.map(\.path))
-        let new = found.filter { !known.contains($0) }
-        if !new.isEmpty { setRepos(repos + new.map(Repository.init)) }
-        return new.count
+        return addRoots(found, markNew: true)
     }
 
     private nonisolated static func findRepositories(in folder: URL, depth: Int) -> [String] {
@@ -556,7 +577,7 @@ final class RepoStore: ObservableObject {
             let message = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return message.isEmpty ? "Couldn't clone \(repository)" : message
         }
-        return await add(path)
+        return await add(path, markNew: listed)
     }
 
     // MARK: Moving to the Trash

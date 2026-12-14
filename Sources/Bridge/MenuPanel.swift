@@ -289,21 +289,25 @@ struct MenuPanel: View {
                         let sections = groups.sections(store.visibleRepos) { groups.group(ofRepo: $0.path) }
                         ForEach(sections, id: \.id) { section in
                             if !section.isOnly {
-                                // Room, not a line, before a group: a line made its heading look
-                                // like one more row.
-                                if section.id != sections.first?.id {
-                                    Color.clear.frame(height: 14)
+                                VStack(spacing: 0) {
+                                    // Room, not a line, before a group: a line made its heading look
+                                    // like one more row.
+                                    if section.id != sections.first?.id {
+                                        Color.clear.frame(height: 14)
+                                    }
+                                    RepoGroupHeader(section: section, store: store)
+                                        .repoDragTarget(section.id)
                                 }
-                                RepoGroupHeader(section: section, store: store)
+                                .repoDragHeader(section.id)
                             }
                             if section.isOnly || !groups.isCollapsed(section.name, in: .repos) {
                                 ForEach(section.items) { repo in
                                     RepoRow(repo: repo, store: store, options: rowOptions,
                                             sessions: claude.sessions(in: repo.path),
                                             isStartingSession: claude.isStarting(in: repo.path))
-                                        // Press and hold to drag it into another group, or to another
-                                        // place among its color (see `RepoStore.reorderBlocker`).
-                                        .repoDragRow(repo, group: section.name, groupsShown: !section.isOnly, store: store)
+                                        // Grab it and move it up or down, into another group too, or
+                                        // to another place among its color (see `RepoDrag`, `RepoReorder`).
+                                        .repoDragRow(repo, groupsShown: !section.isOnly, store: store)
                                     // A group opened by a click settles its rows into place; rows
                                     // scrolled into view just show.
                                     .revealsGently(when: justOpened.contains("\(PanelTab.repos.rawValue):\(section.name ?? "")"))
@@ -311,7 +315,21 @@ struct MenuPanel: View {
                                 }
                             }
                         }
+                        // Somewhere to drag a row out of its group while every repository is in one.
+                        if RepoDrag.shared.showsOutZone {
+                            RepoDragOutZone()
+                        }
                     }
+                    // Over the lazy stack, not in it, so it's never thrown away while the list scrolls.
+                    .overlay(alignment: .topLeading) {
+                        RepoDragGhost { repo in
+                            RepoRowLine(repo: repo, store: store, options: rowOptions, sessions: claude.sessions(in: repo.path),
+                                        isStartingSession: claude.isStarting(in: repo.path), isActive: true, atLeadingEdge: false,
+                                        popover: .constant(nil), isExpanded: false)
+                        }
+                    }
+                    .coordinateSpace(.named(RepoDrag.space))
+                    .background(RepoDragScrollFinder())
                     .padding(.vertical, 6)
                     .onReceive(expansion.$selected.removeDuplicates()) { selected in
                         if let selected { proxy.scrollTo(selected) }
@@ -581,6 +599,8 @@ private struct RepoRow: View {
     /// A click opens or folds the row. A double-click is two clicks, so the second puts the row back as
     /// it was, and opens the repository in the Bridge window, as a double-click opens an item elsewhere.
     private func rowClicked() {
+        // Letting go of a dragged row isn't a click on it.
+        guard !RepoDrag.shared.suppressesClick else { return }
         expansion.toggle(repo.path)
         if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
             MainWindow.shared.show(store, selecting: repo)
@@ -658,6 +678,8 @@ private struct RepoRow: View {
         // A closed row opens from a click anywhere on it, margins included. An open one only from its
         // top line (above), so clicks in its commit field and skills aren't taken for folding it.
         .gesture(TapGesture().onEnded(rowClicked), including: isExpanded ? .subviews : .all)
+        // Opened, by a click or Return from the prompt: found, so no longer marked as new.
+        .onChange(of: isExpanded) { _, open in if open { repo.markSeen() } }
         // A context menu has nothing to point at once it's closed, so Copy path confirms on the row.
         .copiedConfirmation(copied, alignment: isExpanded ? .topTrailing : .trailing)
         .padding(.horizontal, 6)
@@ -1330,6 +1352,7 @@ struct SettingsMenu: View {
             }
             Button("Settings…") { openPage(.settings) }
                 .keyboardShortcut(",", modifiers: .command)
+            Button("Send feedback…") { openPage(.feedback) }
             Button("Quit Bridge") { NSApp.terminate(nil) }
         } icon: {
             Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)
