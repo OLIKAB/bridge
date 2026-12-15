@@ -429,6 +429,8 @@ final class RepoStore: ObservableObject {
         for repo in removed { repo.server.terminate(); repo.markSeen() }
         RepoGroups.shared.forgetRepos(paths)
         RepoImport.shared.markSeen(paths: paths)
+        // Undo adds them back, and their config is written again then.
+        GitHubAccounts.shared.forget(Array(paths))
         setRepos(repos.filter { !paths.contains($0.path) })
         if let selectedPath, paths.contains(selectedPath) { self.selectedPath = repos.first?.path }
     }

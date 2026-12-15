@@ -8,23 +8,72 @@ struct ClaudeSessionList: View {
     let sessions: [ClaudeSession]
     /// The repository's folder, to name the worktree or subfolder a session runs in.
     let repoPath: String
+    /// Offers every conversation in the repository, earlier ones included (`PanelPage.sessions`).
+    var showsHistory = false
     @State private var showsAll = false
+    @Environment(\.openPage) private var openPage
 
     /// More than this and the rest wait behind "Show n more": the sessions come sorted by what needs
     /// you (`ClaudeSession.urgency`), so the ones left out are the quiet ones.
     private static let shownAtFirst = 3
+    /// How far a session's hover highlight reaches before its logo.
+    static let highlightInset: CGFloat = 6
+    /// From a session's leading edge to its title: the logo's room and the gap after it.
+    private static let titleInset: CGFloat = highlightInset + 18 + 8
+
+    /// Whether the open row should show the list: sessions going on, or earlier ones to find.
+    static func shows(_ sessions: [ClaudeSession], repoPath: String, agent: AgentInfo) -> Bool {
+        !sessions.isEmpty || offersHistory(repoPath: repoPath, agent: agent)
+    }
+
+    static func offersHistory(repoPath: String, agent: AgentInfo) -> Bool {
+        agent.can(.history) && SessionHistory.mayHaveSessions(in: repoPath)
+    }
 
     var body: some View {
         let shown = showsAll ? sessions : Array(sessions.prefix(Self.shownAtFirst))
         VStack(alignment: .leading, spacing: 0) {
             ForEach(shown) { ClaudeSessionRow(session: $0, place: ClaudeSession.place(of: $0.cwd, in: repoPath)) }
-            if sessions.count > Self.shownAtFirst {
-                Button(showsAll ? "Show fewer" : "Show \(sessions.count - Self.shownAtFirst) more") { showsAll.toggle() }
-                    .controlSize(.small)
-                    .padding(.leading, 28)
-                    .padding(.top, 2)
+            let hasMore = sessions.count > Self.shownAtFirst
+            // Grey links under the titles rather than glass buttons: a button in the middle of the list
+            // looked like the row's main action, and these only show more of it.
+            if hasMore || showsHistory {
+                HStack(spacing: 12) {
+                    if hasMore {
+                        SessionListLink(showsAll ? "Show fewer" : "Show \(sessions.count - Self.shownAtFirst) more") { showsAll.toggle() }
+                    }
+                    if showsHistory {
+                        SessionListLink(sessions.isEmpty ? "Earlier sessions…" : "All sessions…") { openPage(.sessions(path: repoPath)) }
+                            // Read ahead while the row is open, so the page opens on its list.
+                            .task(id: repoPath) { SessionHistoryStore.shared.prefetch(repoPath) }
+                    }
+                }
+                .padding(.leading, sessions.isEmpty ? Self.highlightInset : Self.titleInset)
+                .padding(.vertical, 3)
             }
         }
+    }
+}
+
+/// Small grey text that shows more of the list, brighter under the pointer.
+private struct SessionListLink: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(hovering ? .primary : .secondary)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -48,7 +97,10 @@ private struct ClaudeSessionRow: View {
                 .frame(height: 18)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
+                    // A step below the repository's name, so the open row reads as the repository and,
+                    // under it, its sessions; at the same size they competed with the name.
                     Text(verbatim: session.title)
+                        .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
@@ -73,7 +125,7 @@ private struct ClaudeSessionRow: View {
             }
         }
         .font(.callout)
-        .padding(.leading, 6)
+        .padding(.leading, ClaudeSessionList.highlightInset)
         .padding(.trailing, 4)
         .padding(.vertical, 5)
         .contentShape(Rectangle())
@@ -96,7 +148,7 @@ private struct ClaudeSessionRow: View {
 
     @ViewBuilder private var backgroundActions: some View {
         if session.state != .failed {
-            Button("Open in Terminal") { claude.openInTerminal(session) }
+            Button("Open in \(AgentStatus.shared.terminalName)") { claude.openInTerminal(session) }
         }
         // Errors show in the row, from `claude.errors`.
         if session.isRunning {
@@ -147,7 +199,7 @@ private struct ClaudeSessionRow: View {
                 }
             case .background:
                 if session.state != .failed {
-                    IconButton(systemName: "apple.terminal", help: "Open in Terminal") { claude.openInTerminal(session) }
+                    IconButton(systemName: "apple.terminal", help: "Open in \(AgentStatus.shared.terminalName)") { claude.openInTerminal(session) }
                 }
                 if session.isRunning && [.working, .blocked].contains(session.state) {
                     IconButton(systemName: "stop.fill", help: "Stop", hoverTint: .red) {
@@ -166,8 +218,8 @@ private struct ClaudeSessionRow: View {
 }
 
 /// The agent's logo, in its color while the session works, needs you or is done and grey while it only
-/// stands open. While it works the logo turns slowly, as Claude Code's own mark does in the terminal; a
-/// spinner on its corner was tried and at row size could hardly be seen. Other states are a small mark on
+/// stands open. While it works it breathes (`BreathingLogo`); a spinner on its corner could hardly be
+/// seen at row size. Other states are a small mark on
 /// its corner: an orange dot, a check or a cross. The logo says which agent it is; the mark changes on
 /// `arrive`'s spring, as nobody clicked for it. With Reduce Motion the logo stands still and a spinner
 /// takes the corner. The same in a repository's line, for its sessions together (`RepoRowLine`), and on
@@ -220,7 +272,7 @@ struct SessionAgentMark: View {
         ZStack(alignment: .bottomTrailing) {
             Group {
                 if mark == .working && !reduceMotion {
-                    TurningLogo(image: agent.logo, color: NSColor(agent.tint))
+                    BreathingLogo(image: agent.logo, color: NSColor(agent.tint))
                         .frame(width: size, height: size)
                 } else {
                     logo
@@ -253,24 +305,26 @@ struct SessionAgentMark: View {
     }
 }
 
-/// A template logo in a color, turning once every six seconds. Core Animation turns it, in the window
-/// server: driven from SwiftUI (a `TimelineView` with `rotationEffect`), every frame laid out and drew
-/// the whole panel again, and two turning logos held Bridge at 40–50 % of a core while the panel was open.
-private struct TurningLogo: NSViewRepresentable {
+/// The agent's logo, breathing while it works: it grows and shrinks a little and brightens and dims on a
+/// slow ease, as Claude's own mark does while it writes. Tried and dropped: turning the logo (it looked
+/// like a loading wheel) and Claude Code's terminal star (· ✢ ✳ ✶ ✻ ✽), which isn't the logo. Core
+/// Animation does it, in the window server: driven from SwiftUI (a `TimelineView`), every frame laid out
+/// and drew the whole panel again, and two marks held Bridge at 40–50 % of a core while the panel was open.
+private struct BreathingLogo: NSViewRepresentable {
     let image: NSImage
     let color: NSColor
 
-    func makeNSView(context: Context) -> TurningView {
-        let view = TurningView()
+    func makeNSView(context: Context) -> BreathingView {
+        let view = BreathingView()
         view.set(image: image, color: color)
         return view
     }
 
-    func updateNSView(_ view: TurningView, context: Context) {
+    func updateNSView(_ view: BreathingView, context: Context) {
         view.set(image: image, color: color)
     }
 
-    final class TurningView: NSView {
+    final class BreathingView: NSView {
         private let logo = CALayer()
         private var image: NSImage?
         private var color: NSColor?
@@ -297,14 +351,14 @@ private struct TurningLogo: NSViewRepresentable {
             CATransaction.setDisableActions(true)
             logo.frame = bounds
             CATransaction.commit()
-            turn()
+            breathe()
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             logo.contentsScale = window?.backingScaleFactor ?? 2
             redraw()
-            turn()
+            breathe()
         }
 
         // The color can depend on light or dark mode, so the tinted image is made again on a change.
@@ -329,16 +383,22 @@ private struct TurningLogo: NSViewRepresentable {
             logo.contents = tinted
         }
 
-        private func turn() {
-            guard logo.animation(forKey: "turn") == nil else { return }
-            let animation = CABasicAnimation(keyPath: "transform.rotation.z")
-            animation.fromValue = 0
-            // Clockwise, as the logo turns in Claude Code.
-            animation.toValue = -2 * Double.pi
-            animation.duration = 6
-            animation.repeatCount = .infinity
-            animation.isRemovedOnCompletion = false
-            logo.add(animation, forKey: "turn")
+        private func breathe() {
+            guard logo.animation(forKey: "breathe") == nil else { return }
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 0.78
+            scale.toValue = 1.0
+            let opacity = CABasicAnimation(keyPath: "opacity")
+            opacity.fromValue = 0.55
+            opacity.toValue = 1.0
+            let group = CAAnimationGroup()
+            group.animations = [scale, opacity]
+            group.duration = 0.9
+            group.autoreverses = true
+            group.repeatCount = .infinity
+            group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            group.isRemovedOnCompletion = false
+            logo.add(group, forKey: "breathe")
         }
     }
 }
@@ -525,7 +585,7 @@ private struct ClaudeSessionDetail: View {
 
             HStack {
                 if current.state != .failed {
-                    Button("Open in Terminal") {
+                    Button("Open in \(AgentStatus.shared.terminalName)") {
                         claude.openInTerminal(current)
                         dismiss()
                     }
@@ -625,7 +685,7 @@ struct BackgroundClaudeForm: View {
                 Text(verbatim: error).font(.caption).foregroundStyle(.red).lineLimit(4).textSelection(.enabled)
             }
             HStack(alignment: .top) {
-                Text("Runs in auto mode. Bridge tells you when it's done. ⌥↩ new line")
+                Text("Runs in auto mode. ⌥↩ new line")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

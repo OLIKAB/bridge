@@ -95,6 +95,8 @@ struct HostCLI: Sendable {
     let executable: String?
     /// Added for one account of several (`GH_TOKEN`, from `GitHubAccounts`).
     var extraEnvironment: [String: String] = [:]
+    /// Set when it can't act as the account asked for: every command then fails with this.
+    var failure: String?
 
     init(host: any GitHost) {
         self.host = host
@@ -107,6 +109,7 @@ struct HostCLI: Sendable {
         guard let executable else {
             return GitResult(status: -1, stdout: "", stderr: "The \(host.cliName) isn't installed. Install it, then log in with `\(host.loginCommand)`.")
         }
+        if let failure { return GitResult(status: -1, stdout: "", stderr: failure) }
         let environment = Git.environment.merging(host.environment) { $1 }.merging(extraEnvironment) { $1 }
         // Not in a detached task: see `Git.runOffThread`. Long ones (publishing, cloning, the repository
         // lists) run at once; the quick lookups made for every repository wait their turn.

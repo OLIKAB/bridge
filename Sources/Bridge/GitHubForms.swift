@@ -11,10 +11,6 @@ private struct HostLoginNotice: View {
         let host = account.host
         VStack(alignment: .leading, spacing: 8) {
             Text(message).foregroundStyle(.secondary)
-            Text("Bridge uses the \(host.cliName)'s login, so log in there once, then check again.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(HostCLI(host: host).isInstalled ? "Log in to \(host.name)…" : "Install \(host.cliName) and log in…") {
                     HostLogin.logIn(to: host)
@@ -185,13 +181,10 @@ struct PublishRepositoryForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Publish repository").font(.headline)
-                Spacer()
-                if hosts.count > 1 {
-                    PanelSegments("Publish to", selection: $hostID,
-                                  segments: hosts.map { PanelSegment($0.name, value: $0.id) })
-                }
+            // No heading: the popover opens from "Publish…", and its button says it again.
+            if hosts.count > 1 {
+                PanelSegments("Publish to", selection: $hostID,
+                              segments: hosts.map { PanelSegment($0.name, value: $0.id) })
             }
             if picksAccount {
                 GitHubAccountPicker(selection: $gitHubLogin)
@@ -375,11 +368,6 @@ struct CloneRepositoryForm: View {
                     .textSelection(.enabled)
             }
             HStack {
-                // What Clone does, and where to see it happen.
-                Text("It shows at the top of the list while it's cloning.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
                 Spacer()
                 Button("Clone", action: clone)
                     .keyboardShortcut(.defaultAction)

@@ -49,6 +49,23 @@ final class AppUpdate: ObservableObject {
     }
 
     private var lastCheck: Date?
+    private var timer: Timer?
+    private var panelOpens: NSObjectProtocol?
+
+    /// Checks at launch, every hour while Bridge runs (each a no-op until six hours have passed), and
+    /// when the panel or window opens. The check used to hang on the panel's `onAppear` alone, which
+    /// runs once per launch, as the panel stays in memory while closed: a Bridge left running for days
+    /// never looked again, and users only saw a release after Check for Bridge updates now.
+    func start() {
+        checkIfDue()
+        timer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { _ in
+            MainActor.assumeIsolated { AppUpdate.shared.checkIfDue() }
+        }
+        timer?.tolerance = 5 * 60
+        panelOpens = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppUpdate.shared.checkIfDue() }
+        }
+    }
 
     var installed: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -60,7 +77,7 @@ final class AppUpdate: ObservableObject {
         return available
     }
 
-    /// At most every six hours, since it runs each time the panel opens. Not when run unbundled
+    /// At most every six hours, since it runs each time the panel opens (`start`). Not when run unbundled
     /// (`swift run`), which has no version to compare with or bundle to replace.
     func checkIfDue() {
         guard isEnabled else { return }
@@ -75,6 +92,8 @@ final class AppUpdate: ObservableObject {
         lastCheck = Date()
         Task {
             let latest = await Self.latestRelease()
+            // A failed check (offline at launch, after sleep) is tried again in 15 minutes, not six hours.
+            if latest == nil { lastCheck = Date().addingTimeInterval(-6 * 60 * 60 + 15 * 60) }
             available = latest.flatMap { AgentUpdate.isNewer($0.version, than: installed) ? $0 : nil }
             if byHand {
                 if let available, available.version == skipped { skipped = nil }

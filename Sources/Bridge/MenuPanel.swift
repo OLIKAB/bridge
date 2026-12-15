@@ -719,8 +719,13 @@ private struct RepoRow: View {
         if (options.showsSkills && !repo.skills.isEmpty) || !repo.notes.isEmpty {
             ShortcutStrip(repo: repo, options: options, popover: $popover)
         }
-        if !sessions.isEmpty {
-            ClaudeSessionList(sessions: sessions, repoPath: repo.path)
+        if ClaudeSessionList.shows(sessions, repoPath: repo.path, agent: options.agent) {
+            ClaudeSessionList(sessions: sessions, repoPath: repo.path,
+                              showsHistory: ClaudeSessionList.offersHistory(repoPath: repo.path, agent: options.agent))
+                // The sessions' logos on the open row's one edge, with the skills and the commit field;
+                // their hover highlight reaches out past it, into the row's margin.
+                .padding(.leading, -ClaudeSessionList.highlightInset)
+                .padding(.trailing, -4)
         }
     }
 
@@ -1123,37 +1128,67 @@ struct ShortcutStrip: View {
     let options: RepoRowOptions
     @Binding var popover: RepoPopover?
 
+    /// One line, never more: as many skills as fit, the rest in a "+3" menu after them. Wrapped onto
+    /// two or three lines, a dozen pinned skills took more of the open row than everything else in it.
+    /// The skills don't each carry the agent's logo: seven of the same logo in a row only said the
+    /// same thing seven times, and the chips are plainly the agent's skills.
     var body: some View {
-        FlowLayout(spacing: 4) {
+        let skills = options.showsSkills ? repo.skills : []
+        ViewThatFits(in: .horizontal) {
+            ForEach(Array(stride(from: skills.count, through: 0, by: -1)), id: \.self) { shown in
+                line(skills: skills, shown: shown)
+            }
+        }
+    }
+
+    private func line(skills: [String], shown: Int) -> some View {
+        HStack(spacing: 4) {
             if !repo.notes.isEmpty {
                 Chip(help: firstLine(of: repo.notes)) { popover = .notes } label: {
                     Image(systemName: "note.text")
                 }
             }
-            if options.showsSkills {
-                let agent = options.agent
-                ForEach(repo.skills, id: \.self) { skill in
-                    Chip(help: "Open \(agent.name) in \(options.terminalName) and run \(skill)") {
-                        DevWorkspace.openAgentInTerminal(repo.path, prompt: skill)
-                    } label: {
-                        Image(nsImage: Agent.current.logo).resizable().frame(width: 10, height: 10)
-                        Text(verbatim: skill).lineLimit(1)
+            ForEach(skills.prefix(shown), id: \.self) { skill in
+                skillChip(skill)
+            }
+            if shown < skills.count {
+                Menu {
+                    ForEach(skills.dropFirst(shown), id: \.self) { skill in
+                        Button(skill) { DevWorkspace.openAgentInTerminal(repo.path, prompt: skill) }
                     }
-                    .contextMenu {
-                        if agent.can(.background) {
-                            Button("Run in background") {
-                                // Shown in the row like a failed git command; the session shows up under the row once it runs.
-                                Task { await BackgroundClaude.shared.start(skill, in: repo) }
-                            }
-                            Divider()
-                        }
-                        Button("Unpin \(skill)") { repo.skills.removeAll { $0 == skill } }
-                    }
+                } label: {
+                    Text(verbatim: "+\(skills.count - shown)")
                 }
-                Chip(help: "Pin a \(agent.name) skill") { popover = .skills } label: {
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(.panelChip)
+                .fixedSize()
+            }
+            if options.showsSkills {
+                Chip(help: "Pin a \(options.agent.name) skill") { popover = .skills } label: {
                     Image(systemName: "plus")
                 }
             }
+        }
+        .fixedSize()
+    }
+
+    private func skillChip(_ skill: String) -> some View {
+        let agent = options.agent
+        return Chip(help: "Open \(agent.name) in \(options.terminalName) and run \(skill)") {
+            DevWorkspace.openAgentInTerminal(repo.path, prompt: skill)
+        } label: {
+            Text(verbatim: skill).lineLimit(1)
+        }
+        .contextMenu {
+            if agent.can(.background) {
+                Button("Run in background") {
+                    // Shown in the row like a failed git command; the session shows up under the row once it runs.
+                    Task { await BackgroundClaude.shared.start(skill, in: repo) }
+                }
+                Divider()
+            }
+            Button("Unpin \(skill)") { repo.skills.removeAll { $0 == skill } }
         }
     }
 
@@ -1248,18 +1283,10 @@ struct SkillPicker: View {
             List(matches) { skill in
                 Button { pin("/" + skill.name) } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(verbatim: "/" + skill.name)
-                                .foregroundStyle(skill.isProject ? Color.accentColor : Color.primary)
-                            if skill.isProject {
-                                Text("Project")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.accentColor.quaternary, in: .capsule)
-                            }
-                        }
+                        // The project's own skills are in the accent color, and the All/This project switch
+                        // above picks them out: a "Project" badge beside each said it a third time.
+                        Text(verbatim: "/" + skill.name)
+                            .foregroundStyle(skill.isProject ? Color.accentColor : Color.primary)
                         if !skill.description.isEmpty {
                             Text(verbatim: skill.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
@@ -1304,7 +1331,7 @@ struct AddRepositoryMenu: View {
     @Environment(\.openPage) private var openPage
 
     var body: some View {
-        PanelMenu("plus", help: "New project, clone, add or clean up repositories") {
+        PanelMenu("plus", help: "Add") {
             Button("New project…", systemImage: "sparkles") { openPage(.newProject) }
             Button("Clone repository…", systemImage: "square.and.arrow.down") { openPage(.clone) }
             Divider()
@@ -1385,10 +1412,15 @@ struct ServerControls: View {
     /// a popover over a fading view draws its fields black.
     @Environment(\.openPage) private var openPage
 
+    /// Without the address and the start's progress, where the row's badge shows them already (the
+    /// panel's row, whose badges are buttons in their own place).
+    var showsAddress = true
+
     /// The favorite star isn't here: in the panel it sits by the repository's name.
-    init(repo: Repository) {
+    init(repo: Repository, showsAddress: Bool = true) {
         self.repo = repo
         server = repo.server
+        self.showsAddress = showsAddress
     }
 
     private func openEditor() {
@@ -1397,7 +1429,7 @@ struct ServerControls: View {
 
     var body: some View {
         if let external = server.external {
-            address(external.url, pending: "")
+            if showsAddress { address(external.url, pending: "") }
             IconButton(systemName: "stop.fill", help: "Stop", hoverTint: .red) { server.stopExternal() }
         } else if let command = repo.startCommand {
             controls(command)
@@ -1412,7 +1444,9 @@ struct ServerControls: View {
     @ViewBuilder private func controls(_ command: String) -> some View {
         switch server.state {
         case .running, .stopping:
-            if server.state == .running, server.url == nil {
+            if !showsAddress {
+                EmptyView()
+            } else if server.state == .running, server.url == nil {
                 StartProgressLabel(server: server, showsTime: true)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -1463,16 +1497,16 @@ struct ServerControls: View {
 
     private func primaryButton(_ command: String) -> IconButton {
         if isRunning {
-            return IconButton(systemName: "stop.fill", help: server.isBuilding ? "Stop the build (right-click to show output)" : "Stop (right-click to show output)", hoverTint: .red) { server.stop() }
+            return IconButton(systemName: "stop.fill", help: server.isBuilding ? "Stop the build" : "Stop", hoverTint: .red) { server.stop() }
         }
         // An app that has to be compiled first gets the build button in play's place, and play once it's built:
         // the first compile (minutes for Rust or Spring) is then its own step with its own progress.
         if repo.needsBuild, let build = repo.buildCommand {
-            return IconButton(systemName: "hammer.fill", help: "Build \(repo.detectedStartFolder ?? "the app") first\nIt can start once it's built", hoverTint: .orange) {
+            return IconButton(systemName: "hammer.fill", help: "Build \(repo.detectedStartFolder ?? "the app") first", hoverTint: .orange) {
                 server.build(build)
             }
         }
-        return IconButton(systemName: "play.fill", help: repo.startsInTerminal ? "Run \(repo.customStart?.command ?? "") in Terminal" : "Start \(repo.customStart == nil ? repo.detectedStartFolder ?? "the app" : "the app") in the background", hoverTint: .green) {
+        return IconButton(systemName: "play.fill", help: repo.startsInTerminal ? "Run \(repo.customStart?.command ?? "") in \(AgentStatus.shared.terminalName)" : "Start \(repo.customStart == nil ? repo.detectedStartFolder ?? "the app" : "the app") in the background", hoverTint: .green) {
             if repo.startsInTerminal { DevWorkspace.runInTerminal(command, in: repo.path) } else { server.start(command) }
         }
     }

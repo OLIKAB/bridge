@@ -190,6 +190,7 @@ private final class TooltipController {
         if origin.y + size.height > visible.maxY { origin.y = rect.minY - 4 - size.height }
         origin.x = min(max(origin.x, visible.minX + 4), visible.maxX - size.width - 4)
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
+        hosting?.frame = CGRect(origin: .zero, size: size)
 
         let wasShown = owner != nil
         owner = id
@@ -240,8 +241,12 @@ private final class TooltipController {
     private static func size(of text: String) -> CGSize {
         let sizer = NSHostingController(rootView: TooltipBubble(text: text))
         let unwrapped = sizer.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-        guard unwrapped.width > TooltipBubble.maxWidth else { return unwrapped }
-        return sizer.sizeThatFits(in: CGSize(width: TooltipBubble.maxWidth, height: .greatestFiniteMagnitude))
+        // Rounded up with a point to spare: measured here, a short tooltip came out a fraction of a
+        // point narrower than the text needed in the window, and "Stop" wrapped into a column of
+        // "S", "to", "p".
+        guard unwrapped.width > TooltipBubble.maxWidth else { return CGSize(width: ceil(unwrapped.width) + 2, height: ceil(unwrapped.height)) }
+        let wrapped = sizer.sizeThatFits(in: CGSize(width: TooltipBubble.maxWidth, height: .greatestFiniteMagnitude))
+        return CGSize(width: ceil(wrapped.width) + 2, height: ceil(wrapped.height))
     }
 
     private func makePanel() -> NSPanel {
@@ -254,7 +259,15 @@ private final class TooltipController {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         let hosting = NSHostingView(rootView: TooltipBubble(text: ""))
-        panel.contentView = hosting
+        // The window takes the size worked out in `size(of:)`, and nothing else. As the window's content
+        // view, the hosting view resized its window from the content a moment after it was shown, even
+        // with its sizing options off: "Stop", set to 41 × 23 pt, became 26 × 49 and wrapped into a
+        // column of "S", "to", "p". Inside a plain view that only follows the window, it can't.
+        hosting.sizingOptions = []
+        hosting.autoresizingMask = [.width, .height]
+        let container = NSView()
+        container.addSubview(hosting)
+        panel.contentView = container
         self.panel = panel
         self.hosting = hosting
         return panel

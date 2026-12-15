@@ -287,7 +287,7 @@ struct SettingUpRow: View {
                 .lineLimit(1)
             Spacer()
             if let cancel {
-                IconButton(systemName: "xmark", help: "Stop waiting for it", action: cancel)
+                IconButton(systemName: "xmark", help: "Stop", action: cancel)
             }
         }
         .padding(.horizontal, 12)

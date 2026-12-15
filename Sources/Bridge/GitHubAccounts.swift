@@ -144,16 +144,25 @@ final class GitHubAccounts: ObservableObject {
     }
 
     private var activeLogin: String? { logins.first(where: \.isActive)?.login }
+    private var refreshAgain = false
 
     // MARK: Loading
 
     /// Reads gh's logins and, with more than one, each one's organizations; then puts the right account
     /// in each repository's config.
     func refresh() {
-        guard !isLoading else { return }
+        // One asked for while another runs goes again after it: the one running may have read gh before
+        // a logout, which would otherwise leave the account listed and in its repositories' config.
+        guard !isLoading else { return refreshAgain = true }
         isLoading = true
         Task {
-            defer { isLoading = false }
+            defer {
+                isLoading = false
+                if refreshAgain {
+                    refreshAgain = false
+                    refresh()
+                }
+            }
             let cli = await Task.detached { HostCLI(host: GitHosts.gitHub) }.value
             guard cli.isInstalled else {
                 logins = []
@@ -192,11 +201,17 @@ final class GitHubAccounts: ObservableObject {
 
     /// `gh` set up to act as `login` (the default account when nil). With one account, or for the
     /// active one, it's plain `gh`, as before there were accounts.
+    /// When that account's token can't be had, every command fails saying so, rather than going out as
+    /// gh's active account: a repository created, organizations read or push access checked as the
+    /// wrong account looked like it worked.
     func cli(for login: String?) async -> HostCLI {
         var cli = await Task.detached { HostCLI(host: GitHosts.gitHub) }.value
-        guard hasSeveral, let login = login ?? defaultLogin, login != activeLogin,
-              let token = await token(for: login, cli: cli) else { return cli }
-        cli.extraEnvironment = ["GH_TOKEN": token]
+        guard hasSeveral, let login = login ?? defaultLogin, login != activeLogin else { return cli }
+        if let token = await token(for: login, cli: cli) {
+            cli.extraEnvironment = ["GH_TOKEN": token]
+        } else {
+            cli.failure = "Couldn't get \(login)'s login from the GitHub CLI. Log in again with `gh auth login`."
+        }
         return cli
     }
 
@@ -237,11 +252,16 @@ final class GitHubAccounts: ObservableObject {
 
     /// A repository added by hand while the list is filtered to an account goes in that account, so it
     /// doesn't vanish from the list it was added to, unless it's on GitHub, where its owner decides.
+    /// One on GitHub that belongs to another account clears the filter instead, as it would vanish too.
     func placeNew(_ repo: Repository) async {
         guard let shown = shownLogin, chosen[repo.path] == nil else { return }
-        let urls = await Git.run(["config", "--get-regexp", #"^remote\..*\.url$"#], in: repo.path).stdout.lowercased()
-        guard !urls.contains("github.com") else { return }
-        chosen[repo.path] = shown
+        let urls = await Git.run(["config", "--get-regexp", #"^remote\..*\.url$"#], in: repo.path).stdout
+            .split(separator: "\n").compactMap { $0.split(separator: " ").last.map(String.init) }
+        guard let gitHubURL = urls.first(where: { $0.lowercased().contains("github.com") }) else {
+            chosen[repo.path] = shown
+            return
+        }
+        if account(forRepository: gitHubURL) != shown { shownAccount = nil }
     }
 
     /// The pictures of accounts and organizations (GitHub serves both at github.com/<name>.png), each
@@ -309,7 +329,9 @@ final class GitHubAccounts: ObservableObject {
         chosen[path] = login
         guard hasSeveral, FileManager.default.fileExists(atPath: path + "/.git") else { return }
         let helper = await Self.localValue("\(Self.section).helper", in: path)
-        if configured.contains(path) || helper == nil {
+        let written = await Self.localValue(Self.accountMarker, in: path)
+        let ownSetup = await Self.hasOwnSetup(in: path, helper: helper)
+        if written != nil || !ownSetup {
             await Self.writeAccount(login, in: path)
             configured.insert(path)
         }
@@ -363,18 +385,43 @@ final class GitHubAccounts: ObservableObject {
         guard let remote = repo.remote,
               let url = (try? await repo.git(["remote", "get-url", remote]))?.trimmingCharacters(in: .whitespacesAndNewlines)
         else { return }
-        guard url.lowercased().hasPrefix("https://github.com/") else {
+        // Parsed, so `https://name@github.com/…` counts as HTTPS too.
+        guard let parsed = URL(string: url), parsed.scheme?.lowercased() == "https", parsed.host?.lowercased() == "github.com" else {
             overSSH.insert(path)
             return
         }
         overSSH.remove(path)
         let helper = await Self.localValue("\(Self.section).helper", in: path)
-        if written == nil, helper != nil { return }
+        if written == nil, await Self.hasOwnSetup(in: path, helper: helper) { return }
+        // The pick may have changed while git answered (Use account…, the right-click menu): this pass
+        // then leaves the writing to the one that change started, or it would put the old account back.
+        guard account(for: repo) == wanted, hasSeveral else { return }
         // The helper compared too, so one written by an earlier version is replaced.
         if written != wanted || helper != Self.helper(for: wanted) {
             await Self.writeAccount(wanted, in: path)
         }
         configured.insert(path)
+    }
+
+    /// A credential helper or username for GitHub in the repository's own config that Bridge didn't
+    /// write: the user's own setup for this repository (a username over the keychain is the usual way
+    /// to use a second account by hand), which Bridge neither overwrites nor later takes out.
+    private static func hasOwnSetup(in path: String, helper: String?) async -> Bool {
+        if helper != nil { return true }
+        return await localValue("\(section).username", in: path) != nil
+    }
+
+    /// Takes what Bridge wrote out of a repository leaving Bridge: nothing would look after it any more,
+    /// and its helper answers only while that account is logged in to gh.
+    func forget(_ paths: [String]) {
+        let ours = paths.filter { configured.contains($0) }
+        guard !ours.isEmpty else { return }
+        for path in ours { configured.remove(path) }
+        Task {
+            for path in ours where await Self.localValue(Self.accountMarker, in: path) != nil {
+                await Self.removeAccount(in: path)
+            }
+        }
     }
 
     /// Shell lines for New project's script, run in the new repository before `gh repo create`: the
@@ -447,8 +494,11 @@ final class GitHubAccounts: ObservableObject {
         guard let gh = HostCLI(host: GitHosts.gitHub).executable,
               login.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
         let command = gh.contains(" ") ? "'\(gh)'" : gh
-        return "!f() { cat >/dev/null; test \"$1\" = get || exit 0; echo username=\(login); "
-            + "echo \"password=$(\(command) auth token --hostname github.com --user \(login))\"; }; f"
+        // Says nothing when gh has no token for it (logged out): an empty password was taken as the
+        // answer, and git failed with "Authentication failed" instead of asking.
+        return "!f() { cat >/dev/null; test \"$1\" = get || exit 0; "
+            + "t=$(\(command) auth token --hostname github.com --user \(login) 2>/dev/null) && test -n \"$t\" || exit 0; "
+            + "echo username=\(login); echo \"password=$t\"; }; f"
     }
 
     private static func localValue(_ key: String, in path: String) async -> String? {

@@ -6,11 +6,11 @@ struct NotesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // As tall as the other panes' top lines (`MainLayout.paneHeaderHeight`), so the line under it
-            // continues the one under the file's name beside it.
-            Text("Notes").font(.headline)
-                .padding(.horizontal, MainLayout.paneInset)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // Empty, but as tall as the other panes' top lines (`MainLayout.paneHeaderHeight`), so the line
+            // under it continues the one under the file's name beside it. A "Notes" heading only said what
+            // the button that opened the pane and the placeholder already say.
+            Color.clear
+                .frame(maxWidth: .infinity)
                 .frame(height: MainLayout.paneHeaderHeight)
             Divider()
             TextEditor(text: $repo.notes)

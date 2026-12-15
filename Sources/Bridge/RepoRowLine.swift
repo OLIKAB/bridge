@@ -96,6 +96,8 @@ struct RepoRowLine: View {
     @State private var buttonsWidth: CGFloat = 0
     @State private var badgesWidth: CGFloat = 0
 
+    private var showsActions: Bool { isActive || repo.isMissing }
+
     init(repo: Repository, store: RepoStore, options: RepoRowOptions, sessions: [ClaudeSession], isStartingSession: Bool,
          isActive: Bool, isSelected: Bool = false, atLeadingEdge: Bool, popover: Binding<RepoPopover?>, isExpanded: Bool? = nil,
          buttonsCoverName: Bool = false, prompt: @escaping () -> String? = { nil }) {
@@ -122,7 +124,6 @@ struct RepoRowLine: View {
     }
 
     var body: some View {
-        let showsActions = isActive || repo.isMissing
         HStack(spacing: 8) {
             title
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -133,23 +134,126 @@ struct RepoRowLine: View {
             // laid out, one of them invisible, so the right side is as wide either way: the name
             // doesn't move when they swap, and a popover from a button keeps its anchor.
             if buttonsCoverName {
-                badges.fadesIn(!showsActions)
+                badges(withChanges: true).fadesIn(!showsActions)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { badgesWidth = $0 }
             } else {
-                ZStack(alignment: .trailing) {
-                    badges.fadesIn(!showsActions)
-                    actions.fadesIn(showsActions)
-                }
+                trailing
             }
         }
         .overlay(alignment: .trailing) {
             if buttonsCoverName {
-                actions.fadesIn(showsActions)
+                actions(withChanges: true).fadesIn(showsActions)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { buttonsWidth = $0 }
             }
         }
         // One height in both tabs, so a repository and a server row are equally tall.
         .frame(height: PanelRowMetrics.lineHeight)
+    }
+
+    /// The panel's right side, as Apple's own lists do it (Music's track number that becomes play, a
+    /// Safari tab's icon that becomes close): each badge is itself the button for what it stands for,
+    /// in its own place, so nothing moves under the pointer. The changes open the row, ↓ pulls, ↑ pushes,
+    /// the app's address opens it, the agent's mark opens the agent. Under the pointer they brighten
+    /// and take the panel's fill when pointed at. What has no badge to stand in (play or stop, Publish,
+    /// the agent with no session yet) shows to their left, always laid out and only faded,
+    /// so the badges stand still. Tried first: badges swapped for a row of buttons (things changed sides
+    /// and jumped), then the changes count sliding between the two (it bounced, and still moved).
+    private var trailing: some View {
+        HStack(spacing: 4) {
+            hoverButtons.fadesIn(showsActions)
+            liveBadges
+        }
+        .controlSize(.small)
+        .frame(height: 22)
+        .fixedSize()
+    }
+
+    /// The badges as buttons (`trailing`).
+    private var liveBadges: some View {
+        let status = repo.status
+        let steps = repo.activity == nil ? repo.syncSteps : []
+        let files = repo.isMissing ? 0 : (status?.files.count ?? 0)
+        return BadgeStack(spacing: 2) {
+            badgeButton(help: "Show the changes", isShown: files > 0, action: { ExpandedRepo.shared.toggle(repo.path) }) {
+                RollingCount(value: files) { Text("\(Image(systemName: "pencil")) \($0)") }
+            }
+            badgeButton(help: "Pull", isShown: (status?.behind ?? 0) > 0, isEnabled: steps.contains(.pull), action: { SyncStep.pull.perform(on: repo) }) {
+                RollingCount(value: status?.behind ?? 0) { Text(verbatim: "↓\($0)") }
+            }
+            badgeButton(help: "Push", tint: .accentColor, isShown: (status?.ahead ?? 0) > 0, isEnabled: steps.contains(.push), action: { SyncStep.push.perform(on: repo) }) {
+                RollingCount(value: status?.ahead ?? 0) { Text(verbatim: "↑\($0)") }
+            }
+            if repo.activity != nil {
+                ProgressView().controlSize(.mini).padding(.horizontal, 4)
+            }
+            if let url = server.external?.url ?? (server.state == .running ? server.url : nil) {
+                badgeButton(help: "Open \(url.host ?? "it") in the browser", action: { NSWorkspace.shared.open(url) }) {
+                    ServerBadge(server: server)
+                }
+            } else {
+                ServerBadge(server: server).padding(.horizontal, serverHasBadge ? 4 : 0)
+            }
+            if !repo.isMissing, sessionMark != nil, options.agent.isInstalled {
+                AgentButton(repo: repo, options: options, popover: $popover, prompt: prompt,
+                            sessionMark: sessionMark, sessionCount: sessions.count)
+            }
+        }
+        .font(.caption.monospacedDigit())
+    }
+
+    /// Whether `ServerBadge` has something to show: an app running or stopping, or one that failed.
+    private var serverHasBadge: Bool {
+        if server.isActive || server.state == .stopping { return true }
+        if case .exited(let code) = server.state { return code != 0 }
+        return false
+    }
+
+    /// A badge that is a button: grey at rest, brighter (or in `tint`) under the pointer, with the
+    /// panel's fill when pointed at itself. A badge with nothing to do stays a badge.
+    private func badgeButton<Content: View>(help: String, tint: Color = .primary, isShown: Bool = true, isEnabled: Bool = true,
+                                            action: @escaping () -> Void, @ViewBuilder label: () -> Content) -> some View {
+        let lit = showsActions && isEnabled
+        return Button(action: action) {
+            label()
+                .foregroundStyle(lit ? AnyShapeStyle(tint) : AnyShapeStyle(.secondary))
+                // Without room around an empty badge, which `BadgeStack` would count as one that shows.
+                .padding(.horizontal, isShown ? 4 : 0)
+                .frame(height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.panel)
+        .allowsHitTesting(isEnabled)
+        .panelTooltip(help)
+    }
+
+    /// What shows under the pointer to the badges' left: what has no badge to stand in.
+    private var hoverButtons: some View {
+        HStack(spacing: 4) {
+            if repo.isMissing {
+                Button("Locate…") { Task { repo.error = await store.locateWithPanel(repo) } }
+                Button("Remove from Bridge") { store.remove(repo) }
+            } else {
+                if repo.activity == nil {
+                    // Publishing a local-only repository isn't prominent: the tinted button is for work waiting
+                    // to go out, and a repository kept local on purpose would otherwise call for it on every hover.
+                    ForEach(repo.syncSteps.filter { $0 == .publishRepository || $0 == .publishBranch }, id: \.self) { step in
+                        if step == .publishRepository {
+                            Button("Publish") { popover = .publish }
+                        } else {
+                            Button("Publish") { step.perform(on: repo) }.prominentButton()
+                        }
+                    }
+                }
+                ServerControls(repo: repo, showsAddress: false)
+                if isStartingSession && sessionMark == nil {
+                    ProgressView().controlSize(.small).frame(width: 24, height: 22)
+                } else if sessionMark == nil, options.agent.isInstalled {
+                    AgentButton(repo: repo, options: options, popover: $popover, prompt: prompt)
+                }
+            }
+            // No button for the Bridge window here: a double-click on the row and Open in › Bridge window
+            // already open it, and the open row's top line was crowded with it.
+        }
     }
 
     /// The name in full, or, under buttons that lie over it, fading out just before them, so it reads as
@@ -170,9 +274,13 @@ struct RepoRowLine: View {
             LeadingStar(isFavorite: repo.isFavorite, isShown: atLeadingEdge) { repo.isFavorite.toggle() }
             RepoColorStripe(repo: repo, isReaching: atLeadingEdge)
             HStack(spacing: 6) {
+                // A repository without a known framework keeps the logo's room empty, so every name in
+                // the list starts at the same place rather than some a logo's width further left.
                 if let framework = repo.framework {
                     FrameworkLogo(framework: framework, size: 14)
                         .opacity(isQuiet ? 0.5 : 1)
+                } else {
+                    Color.clear.frame(width: 14, height: 14)
                 }
                 Text(verbatim: repo.displayName)
                     .font(.system(.body, weight: .semibold))
@@ -194,11 +302,23 @@ struct RepoRowLine: View {
 
     /// What's particular to this repository, in grey, with color only where it needs you: a Claude
     /// session that needs you, a running app, something that failed.
-    private var badges: some View {
-        HStack(spacing: 10) {
+    private func badges(withChanges: Bool) -> some View {
+        // In the order of the buttons that take their place under the pointer (`actions`): changes,
+        // then ↓/↑ where Pull and Push go (and the git command running), the app where its controls
+        // go, and the agent last, where the agent button is. So nothing changes sides on hover.
+        BadgeStack(spacing: 10) {
+            // Always there (empty while zero), so a count that drops to zero can roll down and fade.
+            // A status not read yet counts as nothing to show.
+            let status = repo.status
+            if withChanges {
+                RollingCount(value: status?.files.count ?? 0) { Text("\(Image(systemName: "pencil")) \($0)") }
+            }
+            RollingCount(value: status?.behind ?? 0) { Text(verbatim: "↓\($0)") }
+            RollingCount(value: status?.ahead ?? 0) { Text(verbatim: "↑\($0)") }
             if repo.activity != nil {
                 ProgressView().controlSize(.mini)
             }
+            ServerBadge(server: server)
             // The agent's logo with the state that needs you most, as on each session in the open row,
             // and how many sessions there are when more than one: a folded row says an agent is at work
             // here, and which, without opening it.
@@ -211,18 +331,14 @@ struct RepoRowLine: View {
                     }
                 }
             }
-            // Always there (empty while zero), so a count that drops to zero can roll down and fade.
-            // A status not read yet counts as nothing to show.
-            let status = repo.status
-            RollingCount(value: status?.files.count ?? 0) { Text("\(Image(systemName: "pencil")) \($0)") }
-            RollingCount(value: status?.behind ?? 0) { Text(verbatim: "↓\($0)") }
-            RollingCount(value: status?.ahead ?? 0) { Text(verbatim: "↑\($0)") }
-            ServerBadge(server: server)
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
         .frame(height: 22)
         .fixedSize()
+        // Room for the agent button's inset around its mark, so the session mark stands to the point
+        // where the button draws it: a few points off and it visibly jumped on hover.
+        .padding(.trailing, sessionMark == nil ? 0 : AgentButton.markInset)
     }
 
     /// One mark for the repository's Claude sessions, background and open in a terminal, the one that
@@ -237,12 +353,12 @@ struct RepoRowLine: View {
         return nil
     }
 
-    private var actions: some View {
+    private func actions(withChanges: Bool) -> some View {
         // Room between Pull and Push so the two bezels don't run together; icon buttons have their own margin.
         HStack(spacing: 4) {
             // The changes stay under the pointer: unlike ↑/↓, which Push and Pull stand for here,
             // nothing among the buttons says they're there. Same look as at rest.
-            if !repo.isMissing, let files = repo.status?.files.count, files > 0 {
+            if withChanges, !repo.isMissing, let files = repo.status?.files.count, files > 0 {
                 Text("\(Image(systemName: "pencil")) \(files)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -276,25 +392,6 @@ struct RepoRowLine: View {
                     AgentButton(repo: repo, options: options, popover: $popover, prompt: prompt,
                                 sessionMark: sessionMark, sessionCount: sessions.count)
                 }
-            }
-            if let isExpanded {
-                if isExpanded {
-                    IconButton(systemName: "macwindow", help: "Open in the Bridge window") {
-                        MainWindow.shared.show(store, selecting: repo)
-                    }
-                }
-                // That the row opens, and to what, wasn't findable: a disclosure chevron says so, with the
-                // buttons rather than on every resting row, where it would only be more to scan past.
-                Button { ExpandedRepo.shared.toggle(repo.path) } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .disclosureRotation(isExpanded)
-                        .frame(width: 16, height: 22)
-                }
-                .buttonStyle(.panel)
-                .panelTooltip(isExpanded ? "Fold away" : "Show changes, commit, skills and Claude sessions")
-                .accessibilityLabel(isExpanded ? "Fold" : "Unfold")
             }
         }
         // Small buttons in a line as tall as the resting badges, so a row keeps its height when the
@@ -412,6 +509,8 @@ struct AgentButton: View {
     /// The repository's sessions together, as its resting line shows them (`RepoRowLine.sessionMark`).
     var sessionMark: SessionMark? = nil
     var sessionCount = 0
+    /// The room around the session mark inside the button; the resting line leaves the same after its mark.
+    static let markInset: CGFloat = 4
 
     private var canRunInBackground: Bool { options.agent.can(.background) }
 
@@ -453,7 +552,7 @@ struct AgentButton: View {
                                 .foregroundStyle(sessionMark == .blocked ? Color.orange : Color.secondary)
                         }
                     }
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, Self.markInset)
                     .frame(minWidth: 24, minHeight: 22)
                     .contentShape(Rectangle())
                 }
@@ -521,12 +620,37 @@ struct RepoContextMenu: View {
         if agent.can(.skills) {
             Button("\(agent.name) skills…") { popover = .skills }
         }
+        if agent.can(.history) {
+            Button("\(agent.name) sessions…") { openPage(.sessions(path: repo.path)) }
+        }
         Button("Start command…") { openPage(.startCommand(path: repo.path)) }
         Divider()
         Button("Remove from Bridge") { store.remove(repo) }
         Button("Move to Trash…") {
             // Shown in the row like a failed git command; the row is gone when it worked.
             Task { if let error = await store.moveToTrash(repo) { repo.error = error } }
+        }
+    }
+}
+
+/// A row of badges, centered vertically, with room only between those that show. An `HStack` puts its
+/// spacing beside empty ones too (a count at zero, a server badge with nothing to say), which left gaps
+/// as wide as two or three badges between the changes count and the agent's mark.
+private struct BadgeStack: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }.filter { $0.width > 0 }
+        let width = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, sizes.count - 1))
+        return CGSize(width: width, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
+            if size.width > 0 { x += size.width + spacing }
         }
     }
 }

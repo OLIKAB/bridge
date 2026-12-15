@@ -120,6 +120,8 @@ final class PanelState: ObservableObject {
                 case _ where command.hasPrefix("click:"): DebugBench.click(String(command.dropFirst("click:".count)))
                 case _ where command.hasPrefix("page:startCommand:"):
                     state.open(.startCommand(path: String(command.dropFirst("page:startCommand:".count))))
+                case _ where command.hasPrefix("page:sessions:"):
+                    state.open(.sessions(path: String(command.dropFirst("page:sessions:".count))))
                 default: break
                 }
             }
@@ -237,10 +239,12 @@ struct BridgePanel: View {
         // Here rather than on each tab, or the update bar above the tab would count as empty space and be cut away.
         .fitsMenuBarPanel()
         .background(PanelWindowReader())
-        .onAppear {
-            AppUpdate.shared.checkIfDue()
-            // Not gated on `AgentStatus.info`, which is looked up as the panel opens and may still be
-            // the previous agent's: the check itself goes by the agent in use.
+        // Not gated on `AgentStatus.info`, which is looked up as the panel opens and may still be
+        // the previous agent's: the check itself goes by the agent in use. On becoming key as well as
+        // on appear, as the panel stays in memory while closed and `onAppear` runs once per launch.
+        // Bridge's own update is checked by `AppUpdate.start`.
+        .onAppear { AgentUpdate.shared.checkIfDue() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             AgentUpdate.shared.checkIfDue()
         }
     }

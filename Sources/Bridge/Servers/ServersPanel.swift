@@ -430,7 +430,7 @@ struct FavoriteRow: View {
                             if !isFavorite {
                                 IconButton(systemName: "xmark", help: "Remove from list") { model.dismiss(favorite) }
                             }
-                            IconButton(systemName: "play.fill", help: "Start (or double-click the row)", hoverTint: .green) { model.start(favorite) }
+                            IconButton(systemName: "play.fill", help: "Start", hoverTint: .green) { model.start(favorite) }
                                 .accessibilityLabel("Start \(favorite.title)")
                         }
                         .fadesIn(showsActions)
@@ -676,7 +676,7 @@ struct ProcessRow: View {
                     .frame(width: 16, height: 22)
             }
             .buttonStyle(.panel)
-            .panelTooltip(isExpanded ? "Fold away" : "Show its ports, process, uptime and command")
+            .panelTooltip(isExpanded ? "Fold away" : "Show details")
             .accessibilityLabel(isExpanded ? "Fold" : "Unfold")
         }
         .frame(height: 22)

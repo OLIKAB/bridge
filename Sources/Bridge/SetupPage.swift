@@ -138,10 +138,6 @@ struct SettingsPage: View {
         MenuPanelList(maxHeight: 560) {
             VStack(alignment: .leading, spacing: 14) {
                 if isFirstRun {
-                    Text("Bridge works with the tools you already use. Check what's missing and pick your agent, then find your repositories.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                     // First: what's missing decides whether anything else works, and a new user reads
                     // from the top. Below a page of switches it went unseen.
                     section("Before you start", trailing: AnyView(SetupCheckAgainButton())) {

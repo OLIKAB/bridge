@@ -17,6 +17,8 @@ public enum AgentCapability: Sendable, Hashable {
     case background
     /// Has skills or slash commands on disk that can be pinned to a repository.
     case skills
+    /// Keeps its past conversations on disk, where they can be listed by folder and resumed.
+    case history
     /// Can drive the user's browser (`claude --chrome`).
     case browser
     /// Reports how much of the plan's usage is left.
@@ -182,7 +184,7 @@ public struct ClaudeCode: CodingAgent {
         let home = NSHomeDirectory()
         return ["\(home)/.local/bin", "\(home)/.claude/local"]
     }
-    public let capabilities: Set<AgentCapability> = [.initialPrompt, .headless, .readsProject, .background, .skills, .browser, .usage, .selfUpdate]
+    public let capabilities: Set<AgentCapability> = [.initialPrompt, .headless, .readsProject, .background, .skills, .history, .browser, .usage, .selfUpdate]
     @MainActor public var logo: NSImage { Logo.claude }
     @MainActor public var tint: Color { Color(red: 0.85, green: 0.47, blue: 0.34) }
 

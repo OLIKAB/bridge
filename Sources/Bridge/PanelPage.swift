@@ -14,6 +14,9 @@ enum PanelPage: Hashable {
     case startCommand(path: String)
     /// Send feedback (`FeedbackForm`), from either tab's ⋯ menu.
     case feedback
+    /// Every Claude Code conversation in the repository at `path`, earlier ones included
+    /// (`SessionHistoryPage`): the open row lists only those going on now.
+    case sessions(path: String)
 
     var title: String {
         switch self {
@@ -26,6 +29,7 @@ enum PanelPage: Hashable {
         // The repository's name, as the page is about that one and says so nowhere else.
         case .startCommand(let path): "Start \((path as NSString).lastPathComponent)"
         case .feedback: "Send feedback"
+        case .sessions(let path): "Sessions in \((path as NSString).lastPathComponent)"
         }
     }
 }
@@ -77,6 +81,7 @@ struct PanelPageContent: View {
                 StartCommandEditor(repo: repo, dismiss: close)
             }
         case .feedback: FeedbackForm(store: store, dismiss: close)
+        case .sessions(let path): SessionHistoryPage(repoPath: path)
         }
     }
 }

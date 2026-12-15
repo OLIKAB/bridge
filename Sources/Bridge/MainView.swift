@@ -425,14 +425,16 @@ private struct RepoActivity: View {
         let options = RepoRowOptions(store: store, agent: agent, withPrompt: true)
         let showsStrip = (options.showsSkills && !repo.skills.isEmpty) || !repo.notes.isEmpty
         let hasNotices = repo.error != nil || repo.untrustedPrompt != nil || repo.needsAgentLogin
-        if hasNotices || showsStrip || !sessions.isEmpty {
+        let showsSessions = ClaudeSessionList.shows(sessions, repoPath: repo.path, agent: agent.info)
+        if hasNotices || showsStrip || showsSessions {
             VStack(alignment: .leading, spacing: 8) {
                 RepoNotices(repo: repo)
                 if showsStrip {
                     ShortcutStrip(repo: repo, options: options, popover: $popover)
                 }
-                if !sessions.isEmpty {
-                    ClaudeSessionList(sessions: sessions, repoPath: repo.path)
+                if showsSessions {
+                    ClaudeSessionList(sessions: sessions, repoPath: repo.path,
+                                      showsHistory: ClaudeSessionList.offersHistory(repoPath: repo.path, agent: agent.info))
                 }
             }
             .padding(.horizontal, 12)
