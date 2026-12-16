@@ -75,7 +75,8 @@ func render(_ lines: [String]) -> String {
         let line = raw.trimmingCharacters(in: .whitespaces)
         if line.hasPrefix("### ") {
             closeList()
-            html.append("<h3>\(inline(String(line.dropFirst(4))))</h3>")
+            let title = String(line.dropFirst(4))
+            html.append("<h3 data-kind=\"\(escape(title.lowercased()))\">\(inline(title))</h3>")
         } else if line.hasPrefix("- ") {
             if !inList { html.append("<ul>"); inList = true }
             html.append("<li>\(inline(String(line.dropFirst(2))))</li>")
@@ -126,8 +127,8 @@ let page = """
 <link rel="icon" href="assets/favicon-light.png" sizes="64x64" media="(prefers-color-scheme: light)">
 <link rel="apple-touch-icon" href="assets/icon-256.png">
 <style>
-/* The front page's frame, night and type, on a page that scrolls. The aurora is a still glow at the top rather
-   than the front page's shader: here it sits behind text that's read, not looked at. */
+/* The front page's frame, night and type, on a page that scrolls. The front page's aurora is the horizon at the
+   top; the still glow under it is what shows without WebGL. */
 @font-face { font-family: "Geist"; font-style: normal; font-weight: 100 900; font-display: swap; src: url(fonts/geist-latin.woff2) format("woff2") }
 :root {
   color-scheme: dark;
@@ -142,13 +143,20 @@ html { --frame: #000; background: var(--frame) }
 body { margin: 0; padding: 12px; background: var(--frame); color: var(--ink); font-family: var(--text); -webkit-font-smoothing: antialiased }
 a { color: inherit }
 a:focus-visible { outline: 2px solid var(--violet); outline-offset: 4px; border-radius: 4px }
-.scene { position: relative; min-height: calc(100vh - 24px); border-radius: 22px; overflow: hidden; isolation: isolate;
+/* `clip`, not `hidden`: a box that hides its overflow becomes the scroll container of what's inside it, and the
+   version numbers, which stay at the top while their version is read, stopped staying. */
+.scene { position: relative; min-height: calc(100vh - 24px); border-radius: 22px; overflow: clip; isolation: isolate;
   background:
     radial-gradient(60% 340px at 22% -60px, rgba(76,240,180,.16), transparent 70%),
     radial-gradient(55% 380px at 55% -90px, rgba(156,140,255,.22), transparent 70%),
     radial-gradient(50% 320px at 85% -60px, rgba(255,160,112,.14), transparent 70%),
     var(--night) }
 .scene::before { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: inherit; border: 1px solid rgba(255,255,255,.11); pointer-events: none }
+/* The aurora: the front page's sky in the top of the page only, fading into the night and drifting at half the
+   speed of the text as it scrolls away. */
+#sky { position: absolute; left: 0; top: 0; width: 100%; height: 640px; z-index: 0; display: block; pointer-events: none; will-change: transform, opacity;
+  -webkit-mask-image: linear-gradient(#000 20%, transparent 90%); mask-image: linear-gradient(#000 20%, transparent 90%) }
+.top, main, footer { position: relative; z-index: 1 }
 
 .top { display: flex; justify-content: space-between; align-items: center; padding: 26px 28px 0; font-weight: 500; font-size: 15px; letter-spacing: -0.01em }
 .mark { display: flex; align-items: center; gap: 9px; opacity: .9; text-decoration: none }
@@ -174,7 +182,14 @@ time { display: block; margin-top: 4px; font-size: 13px; color: var(--soft) }
 .what ul { margin: 0; padding: 0; list-style: none }
 .what li, .what p { font-size: 15px; line-height: 1.55; margin: 0 0 9px }
 .what li { position: relative; padding-left: 18px }
-.what li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--violet) }
+.what li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--soft) }
+/* What kind of change, in the knot's colours, so they mean something: new mint, improved violet, fixed coral. */
+.what h3[data-kind="new"] { color: var(--mint) }
+.what h3[data-kind="improved"] { color: var(--violet) }
+.what h3[data-kind="fixed"] { color: var(--coral) }
+.what h3[data-kind="new"] + ul li::before { background: var(--mint) }
+.what h3[data-kind="improved"] + ul li::before { background: var(--violet) }
+.what h3[data-kind="fixed"] + ul li::before { background: var(--coral) }
 .what p:first-child { margin-top: 1px }
 .what code { font: 13.5px ui-monospace, "SF Mono", Menlo, monospace; padding: 1px 5px; border-radius: 5px; background: rgba(255,255,255,.07) }
 .what a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(244,244,247,.35) }
@@ -194,6 +209,7 @@ footer a:hover { color: var(--ink) }
 </head>
 <body>
 <div class="scene">
+  <canvas id="sky" aria-hidden="true"></canvas>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
     <mask id="underC" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="100" fill="#fff"/><circle cx="59.5" cy="55.5" r="16" fill="none" stroke="#000" stroke-width="13.1"/></mask>
     <mask id="underA" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="100" fill="#fff"/><circle cx="50" cy="39" r="16" fill="none" stroke="#000" stroke-width="13.1"/></mask>
@@ -217,6 +233,65 @@ footer a:hover { color: var(--ink) }
     Also on <a href="https://github.com/OLIKAB/bridge/releases">GitHub</a>, with a <a href="https://github.com/OLIKAB/bridge/releases.atom">feed</a> to follow.
   </footer>
 </div>
+<script>
+// The front page's aurora (website/index.html), a little quieter and lower. It drifts at half the speed of the
+// scroll and fades out over 700 px; drawn at most 30 times a second, and not at all once it's out of sight.
+(function () {
+  const canvas = document.getElementById('sky');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const gl = canvas.getContext('webgl', { antialias: false });
+  if (!gl) { canvas.remove(); return; }
+  const vs = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
+  const fs = `precision highp float;
+uniform vec2 r;uniform float t;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+float fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<5;i++){v+=a*n(p);p*=2.03;a*=.5;}return v;}
+void main(){
+ vec2 uv=gl_FragCoord.xy/r; float asp=r.x/r.y; vec2 q=vec2(uv.x*asp,uv.y);
+ vec3 col=vec3(.02,.02,.031);
+ for(int i=0;i<3;i++){
+  float fi=float(i);
+  float x=q.x*.7+fi*1.91;
+  float base=.42+.1*fi+.08*sin(x*1.3+t*.05+fi*2.3)+.14*(fbm(vec2(x*.7,t*.02+fi))-.5);
+  float d=uv.y-base;
+  float edge=smoothstep(-.34,.04,d)*exp(-max(d,0.)*(2.6+fi*.5));
+  float streak=pow(fbm(vec2(x*6.,t*.08+fi*3.)),2.3)*2.4;
+  float a=edge*streak*(.5+.5*fbm(vec2(x*1.8,t*.04)));
+  vec3 c=fi<1.?vec3(.30,.94,.71):fi<2.?vec3(.61,.55,1.):vec3(1.,.63,.44);
+  col+=c*a*.3;
+ }
+ col+=(h(gl_FragCoord.xy+fract(t*7.)*91.)-.5)*.04;
+ gl_FragColor=vec4(col,1.);}`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s };
+  const pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { canvas.remove(); return; }
+  gl.useProgram(pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const ur = gl.getUniformLocation(pr, 'r'), ut = gl.getUniformLocation(pr, 't');
+  const size = () => { const d = Math.min(devicePixelRatio || 1, 1.5) * .7; canvas.width = canvas.clientWidth * d; canvas.height = canvas.clientHeight * d; gl.viewport(0, 0, canvas.width, canvas.height) };
+  size(); addEventListener('resize', size);
+  addEventListener('scroll', () => {
+    canvas.style.transform = `translateY(${scrollY * .5}px)`;
+    canvas.style.opacity = Math.max(0, 1 - scrollY / 700);
+  }, { passive: true });
+  const t0 = performance.now();
+  let last = -Infinity;
+  const frame = now => {
+    if (!reduce) requestAnimationFrame(frame);
+    if (now - last < 32 || scrollY > 800) return;
+    last = now;
+    gl.uniform2f(ur, canvas.width, canvas.height);
+    gl.uniform1f(ut, reduce ? 30 : (now - t0) / 1000 + 30);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+  requestAnimationFrame(frame);
+})();
+</script>
 </body>
 </html>
 
