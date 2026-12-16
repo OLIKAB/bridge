@@ -227,14 +227,18 @@ private struct ClaudeSessionRow: View {
 struct SessionAgentMark: View {
     let mark: SessionMark
     var size: CGFloat = 15
+    /// Whose logo it is (`CodingAgent.id`).
+    var agentId: String = CodingAgents.claudeCode.id
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(mark: SessionMark, size: CGFloat = 15) {
+    init(mark: SessionMark, size: CGFloat = 15, agentId: String = CodingAgents.claudeCode.id) {
         self.mark = mark
         self.size = size
+        self.agentId = agentId
     }
 
     init(session: ClaudeSession, isBusy: Bool) {
+        agentId = session.agentId
         mark = if isBusy {
             .working
         } else {
@@ -261,7 +265,7 @@ struct SessionAgentMark: View {
     }
 
     var body: some View {
-        let agent = CodingAgents.claudeCode
+        let agent = CodingAgents.agent(id: agentId) ?? CodingAgents.claudeCode
         let lit = ![.idle, .stopped].contains(mark)
         let logo = Image(nsImage: agent.logo)
             .resizable()

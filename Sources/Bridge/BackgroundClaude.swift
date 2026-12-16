@@ -3,7 +3,8 @@ import Shared
 import UserNotifications
 
 /// A Claude Code session, as `claude agents` lists it: one running in the background (`claude --bg`),
-/// or one open in a terminal or an editor.
+/// or one open in a terminal or an editor. Codex sessions open in a terminal are one too (`agentId`,
+/// `CodexSessions`), so a repository's row lists them the same way.
 struct ClaudeSession: Identifiable, Equatable {
     enum Kind: Equatable {
         /// Started with `claude --bg`: Bridge can answer, stop and remove it.
@@ -44,8 +45,15 @@ struct ClaudeSession: Identifiable, Equatable {
     /// For an interactive session, which has no state file: what it's doing or last said, from its
     /// transcript (`SessionActivity`).
     var activity: String?
+    /// The agent it's a session of (`CodingAgent.id`): Claude Code's from `claude agents`, Codex's from
+    /// its app server (`CodexSessions`). Only Claude Code's can be in the background.
+    var agentId: String = CodingAgents.claudeCode.id
+    /// A Codex session's rollout file, where its activity line is read from.
+    var transcriptPath: String?
 
-    var title: String { name ?? intent.map(Self.firstLine) ?? "Claude" }
+    var agent: any CodingAgent { CodingAgents.agent(id: agentId) ?? CodingAgents.claudeCode }
+
+    var title: String { name ?? intent.map(Self.firstLine) ?? agent.shortName }
 
     /// The most useful line to show under the title.
     var summary: String? {
@@ -252,10 +260,18 @@ final class BackgroundClaude: ObservableObject {
     private var isLoading = false
     private var needsReload = false
     /// Each session's state at the last load, to notice when one finishes or gets stuck.
-    /// Nil until the first load, so sessions that were already done don't all notify at launch.
     /// Holds every session, not only those in the repositories: one added later would otherwise
     /// notify about all its sessions that were waiting or had failed long ago.
-    private var lastStates: [String: ClaudeSession.State]?
+    private var lastStates: [String: ClaudeSession.State] = [:]
+    /// The agents read at least once (`CodingAgent.id`): an agent's first read notifies about nothing.
+    private var loadedAgents: Set<String> = []
+    /// Every agent's sessions as last read, in every folder, so one agent's read keeps the others'.
+    private var lastLoaded: [ClaudeSession] = []
+    private var codexTimer: Timer?
+    private var codexTick = -1
+    /// Whether a `codex` ran in a terminal at the last look, which makes the next look sooner.
+    private var codexSeen = false
+    private var isLoadingCodex = false
     private var askedForNotifications = false
     private let notifications = NotificationHandler()
 
@@ -267,6 +283,10 @@ final class BackgroundClaude: ObservableObject {
             Task { @MainActor in self?.reload() }
         }
         timer?.tolerance = 10
+        codexTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollCodex() }
+        }
+        codexTimer?.tolerance = 1
         reload()
     }
 
@@ -293,7 +313,7 @@ final class BackgroundClaude: ObservableObject {
             repeat {
                 needsReload = false
                 if let loaded = await Task.detached(operation: { Self.load() }).value {
-                    apply(loaded)
+                    apply(loaded, for: CodingAgents.claudeCode.id)
                 }
                 try? await Task.sleep(for: .seconds(2))
             } while needsReload
@@ -306,7 +326,8 @@ final class BackgroundClaude: ObservableObject {
     /// time and changes only with a status, which its file in `~/.claude/sessions` already signals.
     /// Watching the transcripts instead would wake Bridge on every token a session writes.
     private func followActivity() {
-        let working = sessions.contains { $0.kind == .interactive && $0.state == .working }
+        // Codex's sessions are read again on their own beat, activity included (`pollCodex`).
+        let working = sessions.contains { $0.kind == .interactive && $0.agentId == CodingAgents.claudeCode.id && $0.state == .working }
         if working, activityTimer == nil {
             activityTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.refreshActivity() }
@@ -319,7 +340,7 @@ final class BackgroundClaude: ObservableObject {
     }
 
     private func refreshActivity() {
-        let targets = sessions.filter { $0.kind == .interactive }.map { (id: $0.id, cwd: $0.cwd, sessionId: $0.sessionId) }
+        let targets = sessions.filter { $0.kind == .interactive && $0.agentId == CodingAgents.claudeCode.id }.map { (id: $0.id, cwd: $0.cwd, sessionId: $0.sessionId) }
         Task {
             let read = await Task.detached {
                 targets.map { (id: $0.id, line: SessionActivity.read(cwd: $0.cwd, sessionId: $0.sessionId)) }
@@ -348,7 +369,30 @@ final class BackgroundClaude: ObservableObject {
         }
     }
 
-    private func apply(_ loaded: [ClaudeSession]) {
+    /// Codex's sessions are read on a beat of their own, as nothing on disk says when one changes state:
+    /// every 3 s while a `codex` runs in a terminal (cheap: its app server answers in a few
+    /// milliseconds), every 15 s otherwise, which is only a look at the process list.
+    private func pollCodex() {
+        codexTick += 1
+        guard codexSeen || codexTick % 5 == 0, !repoPaths.isEmpty, !isLoadingCodex else { return }
+        isLoadingCodex = true
+        Task {
+            let result = await Task.detached { CodexSessions.load() }.value
+            isLoadingCodex = false
+            codexSeen = !result.sessions.isEmpty
+            var loaded = result.sessions
+            // A daemon that didn't answer says nothing about what a session does: keep what was known.
+            if !result.daemonAnswered {
+                loaded = loaded.map { session in lastLoaded.first { $0.id == session.id } ?? session }
+            }
+            apply(loaded, for: CodexSessions.agentId)
+        }
+    }
+
+    /// Takes in one agent's sessions, read on their own; the other agents' stay as last read.
+    private func apply(_ agentSessions: [ClaudeSession], for agentId: String) {
+        let loaded = lastLoaded.filter { $0.agentId != agentId } + agentSessions
+        lastLoaded = loaded
         let mine = loaded
             .filter { session in repoPaths.contains { Self.isInside(session.cwd, $0) } }
             .sorted { ($0.urgency, $1.startedAt) < ($1.urgency, $0.startedAt) }
@@ -358,8 +402,9 @@ final class BackgroundClaude: ObservableObject {
             Notifier.requestPermission()
         }
         let now = Date()
-        if let lastStates {
-            for session in mine where lastStates[session.id] != session.state {
+        // Not on an agent's first read, so sessions that were already waiting don't all notify at launch.
+        if loadedAgents.contains(agentId) {
+            for session in mine where session.agentId == agentId && lastStates[session.id] != session.state {
                 let worked = workingSince[session.id].map { now.timeIntervalSince($0) }
                 let inFront = session.host.map { NSWorkspace.shared.frontmostApplication?.processIdentifier == $0.pid } ?? false
                 if let notice = SessionNotice.of(kind: session.kind, from: lastStates[session.id], to: session.state,
@@ -368,6 +413,7 @@ final class BackgroundClaude: ObservableObject {
                 }
             }
         }
+        loadedAgents.insert(agentId)
         lastStates = Dictionary(loaded.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
         var working: [String: Date] = [:]
         for session in loaded where session.state == .working { working[session.id] = workingSince[session.id] ?? now }
@@ -415,10 +461,11 @@ final class BackgroundClaude: ObservableObject {
         let repo = repoPaths.filter { Self.isInside(session.cwd, $0) }.max { $0.count < $1.count }
         let folder = ((repo ?? session.cwd) as NSString).lastPathComponent
         let body = session.summary.map { "\(folder): \($0)" } ?? folder
+        let agent = session.agent.shortName
         let title = switch notice {
-        case .needsYou: "Claude needs you: \(session.title)"
-        case .done: "Claude is done: \(session.title)"
-        case .failed: "Claude stopped with an error: \(session.title)"
+        case .needsYou: "\(agent) needs you: \(session.title)"
+        case .done: "\(agent) is done: \(session.title)"
+        case .failed: "\(agent) stopped with an error: \(session.title)"
         }
         Notifier.send(title: title, body: body, userInfo: ["claudeSession": session.id])
     }

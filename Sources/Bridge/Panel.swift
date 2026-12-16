@@ -141,8 +141,8 @@ final class PanelState: ObservableObject {
                 "usage: for \(AgentUsageStore.shared.agentID ?? "none"): "
                     + (AgentUsageStore.shared.usage?.windows.map(\.menuLine).joined(separator: "; ") ?? "none"),
                 "repositories: \(store.repos.count)",
-                "claude sessions: " + BackgroundClaude.shared.sessions
-                    .map { "\($0.kind) \($0.state) \(($0.cwd as NSString).lastPathComponent) pid \($0.pid.map(String.init) ?? "-") in \($0.host?.name ?? "-"): \($0.summary ?? "-")" }
+                "agent sessions: " + BackgroundClaude.shared.sessions
+                    .map { "\($0.agentId) \($0.kind) \($0.state) \(($0.cwd as NSString).lastPathComponent) pid \($0.pid.map(String.init) ?? "-") in \($0.host?.name ?? "-"): \($0.summary ?? "-")" }
                     .joined(separator: "; "),
                 "tab: \(PanelState.shared.tab), page shown: \(PanelState.shared.showsPage)",
             ]

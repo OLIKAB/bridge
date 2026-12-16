@@ -195,7 +195,7 @@ struct RepoRowLine: View {
             }
             if !repo.isMissing, sessionMark != nil, options.agent.isInstalled {
                 AgentButton(repo: repo, options: options, popover: $popover, prompt: prompt,
-                            sessionMark: sessionMark, sessionCount: sessions.count)
+                            sessionMark: sessionMark, sessionAgent: sessionAgent, sessionCount: sessions.count)
             }
         }
         .font(.caption.monospacedDigit())
@@ -324,7 +324,7 @@ struct RepoRowLine: View {
             // here, and which, without opening it.
             if let mark = sessionMark {
                 HStack(spacing: 3) {
-                    SessionAgentMark(mark: mark, size: 12)
+                    SessionAgentMark(mark: mark, size: 12, agentId: sessionAgent)
                     if sessions.count > 1 {
                         Text(verbatim: String(sessions.count))
                             .foregroundStyle(mark == .blocked ? Color.orange : Color.secondary)
@@ -341,7 +341,13 @@ struct RepoRowLine: View {
         .padding(.trailing, sessionMark == nil ? 0 : AgentButton.markInset)
     }
 
-    /// One mark for the repository's Claude sessions, background and open in a terminal, the one that
+    /// Whose logo the mark is: the agent of the session that needs you most (they come sorted that
+    /// way), Claude Code's while one starts in the background.
+    private var sessionAgent: String {
+        isStartingSession ? CodingAgents.claudeCode.id : sessions.first?.agentId ?? CodingAgents.claudeCode.id
+    }
+
+    /// One mark for the repository's agent sessions, background and open in a terminal, the one that
     /// needs you most. A session only open at its prompt comes last, in grey.
     private var sessionMark: SessionMark? {
         if isStartingSession { return .working }
@@ -390,7 +396,7 @@ struct RepoRowLine: View {
                     ProgressView().controlSize(.small).frame(width: 24, height: 22)
                 } else if options.agent.isInstalled {
                     AgentButton(repo: repo, options: options, popover: $popover, prompt: prompt,
-                                sessionMark: sessionMark, sessionCount: sessions.count)
+                                sessionMark: sessionMark, sessionAgent: sessionAgent, sessionCount: sessions.count)
                 }
             }
         }
@@ -508,6 +514,8 @@ struct AgentButton: View {
     var prompt: () -> String? = { nil }
     /// The repository's sessions together, as its resting line shows them (`RepoRowLine.sessionMark`).
     var sessionMark: SessionMark? = nil
+    /// Whose logo the mark is (`CodingAgent.id`), which can be another agent than the one the button opens.
+    var sessionAgent: String = CodingAgents.claudeCode.id
     var sessionCount = 0
     /// The room around the session mark inside the button; the resting line leaves the same after its mark.
     static let markInset: CGFloat = 4
@@ -545,7 +553,7 @@ struct AgentButton: View {
                 // the pointer: the same mark, now a button. Chrome's badge gives way to the state's.
                 Button(action: run) {
                     HStack(spacing: 3) {
-                        SessionAgentMark(mark: sessionMark, size: 12)
+                        SessionAgentMark(mark: sessionMark, size: 12, agentId: sessionAgent)
                         if sessionCount > 1 {
                             Text(verbatim: String(sessionCount))
                                 .font(.caption.monospacedDigit())
