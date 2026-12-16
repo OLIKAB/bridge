@@ -1,0 +1,280 @@
+<!doctype html>
+<!-- Generated from CHANGELOG.md by scripts/make-changelog-page.swift: edit those, not this file. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>What's new in Bridge</title>
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="description" content="Every Bridge release and what it changed, newest first. Bridge 1.2.7 is the latest.">
+<link rel="canonical" href="https://bridge.olikab.com/changelog">
+<meta property="og:title" content="What's new in Bridge">
+<meta property="og:image" content="https://bridge.olikab.com/assets/og.jpg">
+<meta property="og:url" content="https://bridge.olikab.com/changelog">
+<link rel="alternate" type="application/atom+xml" title="Bridge releases" href="https://github.com/OLIKAB/bridge/releases.atom">
+<link rel="icon" href="assets/favicon.svg?v=2" type="image/svg+xml">
+<link rel="icon" href="assets/favicon-dark.png" sizes="64x64" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="assets/favicon-light.png" sizes="64x64" media="(prefers-color-scheme: light)">
+<link rel="apple-touch-icon" href="assets/icon-256.png">
+<style>
+/* The front page's frame, night and type, on a page that scrolls. The aurora is a still glow at the top rather
+   than the front page's shader: here it sits behind text that's read, not looked at. */
+@font-face { font-family: "Geist"; font-style: normal; font-weight: 100 900; font-display: swap; src: url(fonts/geist-latin.woff2) format("woff2") }
+:root {
+  color-scheme: dark;
+  --night: #050508; --ink: #f4f4f7; --soft: rgba(244,244,247,.6); --faint: rgba(244,244,247,.12);
+  --mint: #4cf0b4; --violet: #9c8cff; --coral: #ffa070;
+  --text: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Geist", ui-sans-serif, sans-serif;
+  --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Geist", ui-sans-serif, sans-serif;
+}
+* { box-sizing: border-box }
+html { --frame: #000; background: var(--frame) }
+@media (prefers-color-scheme: light) { html { --frame: #fff } }
+body { margin: 0; padding: 12px; background: var(--frame); color: var(--ink); font-family: var(--text); -webkit-font-smoothing: antialiased }
+a { color: inherit }
+a:focus-visible { outline: 2px solid var(--violet); outline-offset: 4px; border-radius: 4px }
+.scene { position: relative; min-height: calc(100vh - 24px); border-radius: 22px; overflow: hidden; isolation: isolate;
+  background:
+    radial-gradient(60% 340px at 22% -60px, rgba(76,240,180,.16), transparent 70%),
+    radial-gradient(55% 380px at 55% -90px, rgba(156,140,255,.22), transparent 70%),
+    radial-gradient(50% 320px at 85% -60px, rgba(255,160,112,.14), transparent 70%),
+    var(--night) }
+.scene::before { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: inherit; border: 1px solid rgba(255,255,255,.11); pointer-events: none }
+
+.top { display: flex; justify-content: space-between; align-items: center; padding: 26px 28px 0; font-weight: 500; font-size: 15px; letter-spacing: -0.01em }
+.mark { display: flex; align-items: center; gap: 9px; opacity: .9; text-decoration: none }
+.mark:hover { opacity: 1 }
+.mark svg { width: 20px; height: 20px }
+.get { text-decoration: none; color: var(--soft) }
+.get:hover { color: var(--ink) }
+
+main { max-width: 760px; margin: 0 auto; padding: clamp(56px, 10vh, 104px) 28px 72px }
+h1 { margin: 0; font-family: var(--display); font-weight: 600; font-size: clamp(34px, 5vw, 52px); letter-spacing: -0.035em; line-height: 1.06 }
+.intro { margin: 14px 0 0; font-size: 16px; line-height: 1.5; color: var(--soft); max-width: 34em }
+
+/* Each version: its number and date in a column of their own, what changed beside them, a hairline between. */
+.release { display: grid; grid-template-columns: 150px 1fr; gap: 0 32px; padding: 36px 0; border-top: 1px solid var(--faint) }
+.release:first-of-type { margin-top: clamp(36px, 6vh, 56px) }
+.when { position: sticky; top: 24px; align-self: start }
+h2 { margin: 0; font-family: var(--display); font-weight: 600; font-size: 22px; letter-spacing: -0.02em }
+h2 a { text-decoration: none }
+h2 a:hover { color: var(--violet) }
+time { display: block; margin-top: 4px; font-size: 13px; color: var(--soft) }
+.what h3 { margin: 22px 0 8px; font-size: 13px; font-weight: 600; color: var(--soft) }
+.what h3:first-child { margin-top: 3px }
+.what ul { margin: 0; padding: 0; list-style: none }
+.what li, .what p { font-size: 15px; line-height: 1.55; margin: 0 0 9px }
+.what li { position: relative; padding-left: 18px }
+.what li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--violet) }
+.what p:first-child { margin-top: 1px }
+.what code { font: 13.5px ui-monospace, "SF Mono", Menlo, monospace; padding: 1px 5px; border-radius: 5px; background: rgba(255,255,255,.07) }
+.what a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(244,244,247,.35) }
+
+footer { max-width: 760px; margin: 0 auto; padding: 28px 28px 40px; border-top: 1px solid var(--faint); font-size: 13px; color: var(--soft) }
+footer a { text-underline-offset: 3px; text-decoration-color: rgba(244,244,247,.3) }
+footer a:hover { color: var(--ink) }
+
+@media (max-width: 640px) {
+  body { padding: 8px } .scene { border-radius: 16px; min-height: calc(100vh - 16px) }
+  .top, main, footer { padding-left: 18px; padding-right: 18px }
+  .release { grid-template-columns: 1fr; padding: 28px 0 }
+  .when { position: static; display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px }
+  time { margin: 0 }
+}
+</style>
+</head>
+<body>
+<div class="scene">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+    <mask id="underC" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="100" fill="#fff"/><circle cx="59.5" cy="55.5" r="16" fill="none" stroke="#000" stroke-width="13.1"/></mask>
+    <mask id="underA" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="100" fill="#fff"/><circle cx="50" cy="39" r="16" fill="none" stroke="#000" stroke-width="13.1"/></mask>
+    <mask id="underB" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="100" fill="#fff"/><circle cx="40.5" cy="55.5" r="16" fill="none" stroke="#000" stroke-width="13.1"/></mask>
+  </defs></svg>
+  <header class="top">
+    <a class="mark" href="/">
+      <svg viewBox="19 16.25 62 62" aria-hidden="true"><g fill="none" stroke="#f4f4f6" stroke-width="7.5">
+        <circle cx="50" cy="39" r="16" mask="url(#underC)"/><circle cx="40.5" cy="55.5" r="16" mask="url(#underA)"/><circle cx="59.5" cy="55.5" r="16" mask="url(#underB)"/>
+      </g></svg>
+      Bridge
+    </a>
+    <a class="get" href="/download">Download</a>
+  </header>
+  <main>
+    <h1>What's new</h1>
+    <p class="intro">Every version of Bridge, newest first. Bridge updates itself: when a new version is out, its panel offers Update.</p>
+  <section class="release" id="v1.2.7">
+    <header class="when">
+      <h2><a href="#v1.2.7">1.2.7</a></h2>
+      <time datetime="2026-12-16">16 December 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>Codex conversations open in a terminal now show in their repository's row, with whether Codex is working, waiting for you or idle, just like Claude Code sessions.</li>
+      <li>Earlier sessions: a page with a repository's past Claude Code conversations, named and dated. Click one to pick it up again where you left off. Open it from &quot;Earlier sessions…&quot; under a repository's sessions, or &quot;Claude sessions…&quot; in its right-click menu.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+      <li>Bridge looks for its own updates while it runs, not only when you open the panel, and tries again within 15 minutes after a failed check, so a new version reaches you the same day.</li>
+      <li>A working session's logo now breathes gently instead of turning, so it no longer looks like a loading wheel.</li>
+      <li>&quot;Open in&quot; actions name the terminal you picked.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.2.6">
+    <header class="when">
+      <h2><a href="#v1.2.6">1.2.6</a></h2>
+      <time datetime="2026-12-14">14 December 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>Several GitHub accounts, as in GitHub Desktop: add a work and a personal account (Settings › GitHub accounts), and each repository pushes, pulls and opens pull requests as its own account. Bridge works out which account a repository belongs to, shows its picture when it isn't your default account, and lets you filter the list by account. Your terminals' active <code>gh</code> account is never switched.</li>
+      <li>Claude Code sessions you have open in a terminal or an editor show in their repository's row, with what they are doing and whether they need you. Click one to jump to its terminal tab.</li>
+      <li>When a push is refused, Bridge offers another of your accounts that can push to the repository.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.2.5">
+    <header class="when">
+      <h2><a href="#v1.2.5">1.2.5</a></h2>
+      <time datetime="2026-12-14">14 December 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>Rearrange repositories by dragging them, like a Mac list: grab a row anywhere and drop it where you want it, also into another group.</li>
+      <li>Send feedback… in either tab's ⋯ menu.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+      <li>A repository you just added gets a small dot after its name until you open it, so it's easy to find.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.2.4">
+    <header class="when">
+      <h2><a href="#v1.2.4">1.2.4</a></h2>
+      <time datetime="2026-12-03">3 December 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>How much usage your agent has left now sits in the panel's header, and Bridge reads it for Codex and Copilot CLI as well as Claude Code. Its menu shows every limit and when it resets.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+      <li>Pick the agent from the agent button's right-click menu.</li>
+      <li>A shell opened from &quot;Open in&quot; opens in the terminal you chose there.</li>
+      <li>The Servers tab uses less energy while it watches your processes.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.2.3">
+    <header class="when">
+      <h2><a href="#v1.2.3">1.2.3</a></h2>
+      <time datetime="2026-12-01">1 December 2026</time>
+    </header>
+    <div class="what">
+      <h3>Improved</h3>
+      <ul>
+      <li>The panel redraws less, so it stays quick with many repositories.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.2.2">
+    <header class="when">
+      <h2><a href="#v1.2.2">1.2.2</a></h2>
+      <time datetime="2026-11-29">29 November 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>The Bridge window now does everything the panel does: Settings, New project, Clone, Find and Clean up repositories open in it directly.</li>
+      <li>Servers shows each process's memory, and can sort by it.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+      <li>Coding agent sessions get one row per agent at the end of the Servers list.</li>
+      <li>A first launch opens the panel, so you can see where Bridge lives in the menu bar.</li>
+      <li>Find repositories says when macOS refused access to a folder, or when git is missing.</li>
+      <li>Repository rows open at once, and the list scrolls an opened row into view.</li>
+      </ul>
+      <h3>Fixed</h3>
+      <ul>
+      <li>Double-clicking the Bridge window's top bar zooms or minimizes it, and dragging it moves the window.</li>
+      <li>Actions in the Bridge window that went through the panel, like opening Settings, did nothing.</li>
+      <li>Move to Applications works when /Applications can't be written to.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.2.1">
+    <header class="when">
+      <h2><a href="#v1.2.1">1.2.1</a></h2>
+      <time datetime="2026-11-29">29 November 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>Bridge offers to trust a folder for Claude Code when a background session can't start there.</li>
+      <li>Install with Homebrew: <code>brew install olikab/tap/bridge</code>.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+      <li>Switching tabs and changes of state animate smoothly.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.2.0">
+    <header class="when">
+      <h2><a href="#v1.2.0">1.2.0</a></h2>
+      <time datetime="2026-11-27">27 November 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>Open Claude Code in VS Code, through its Claude Code extension, instead of a terminal.</li>
+      <li>Bridge keeps every agent that can update itself up to date (Claude Code, Codex, Gemini CLI, Copilot CLI), not only Claude Code.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+      <li>The panel says what it has to say in one line at its top, instead of a bar for each thing.</li>
+      <li>A new look for the installer window.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.1.0">
+    <header class="when">
+      <h2><a href="#v1.1.0">1.1.0</a></h2>
+      <time datetime="2026-11-27">27 November 2026</time>
+    </header>
+    <div class="what">
+      <h3>New</h3>
+      <ul>
+      <li>Any project starts from play: Bridge installs what's missing (Node packages, Python virtual environments, gems, Composer packages, the right Node version), starts Docker when needed, and tries again once if a start fails on something missing.</li>
+      <li>Apps that need a build first (Rust, Swift, Spring, .NET, Phoenix, Node apps that serve a build) get a build button before play.</li>
+      <li>The start command opens as a page, where your agent can look through the project and find the command for you.</li>
+      </ul>
+      <h3>Improved</h3>
+      <ul>
+      <li>A starting server says what it's doing (Installing…, Building 42%, Compiling…) and for how long.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="release" id="v1.0.0">
+    <header class="when">
+      <h2><a href="#v1.0.0">1.0.0</a></h2>
+      <time datetime="2026-11-27">27 November 2026</time>
+    </header>
+    <div class="what">
+      <p>The first public release: your git repositories, local servers and coding agents in the macOS menu bar. Commit, pull and push, run a repository's dev server, see what's listening on your ports, and open Claude Code or another agent in your terminal, from one panel.</p>
+    </div>
+  </section>
+  </main>
+  <footer>
+    Also on <a href="https://github.com/OLIKAB/bridge/releases">GitHub</a>, with a <a href="https://github.com/OLIKAB/bridge/releases.atom">feed</a> to follow.
+  </footer>
+</div>
+</body>
+</html>

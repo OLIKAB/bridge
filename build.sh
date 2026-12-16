@@ -19,6 +19,14 @@ UPDATE_REPO="${UPDATE_REPO:-OLIKAB/bridge}"
 # USAGE_PING_URL= (empty) sends nothing and hides the switch in Settings, e.g. for a fork's builds.
 USAGE_PING_URL="${USAGE_PING_URL-https://bridge-usage.olikab.workers.dev/ping}"
 
+# The entry for $VERSION in the CHANGELOG.md text on stdin, without its heading: the release's notes on GitHub.
+# CHANGELOG.md is written for people who use Bridge, so the notes aren't a list of commits.
+changelog_notes() {
+    awk -v heading="## [${VERSION}]" '
+        /^## / { if (found) exit; found = (index($0, heading) == 1); next }
+        found && (started || NF) { started = 1; print }'
+}
+
 MODE=""
 RELEASE=0
 for arg in "$@"; do
@@ -46,6 +54,20 @@ if [[ "$RELEASE" == 1 && -z "${BRIDGE_RELEASE_COMMIT:-}" ]]; then
         echo "bridge-v${VERSION} is already released on $UPDATE_REPO: raise VERSION in build.sh first." >&2
         exit 1
     fi
+    # The release's notes come from CHANGELOG.md, and bridge.olikab.com/changelog is made from it: both must be
+    # in the commit that's released.
+    if [[ -z "$(git show HEAD:CHANGELOG.md 2>/dev/null | changelog_notes | tr -d '[:space:]')" ]]; then
+        echo "CHANGELOG.md in the last commit has no entry for ${VERSION}: write \"## [${VERSION}] - $(date +%F)\" and commit it." >&2
+        exit 1
+    fi
+    PAGE_CHECK=$(mktemp -d)
+    git show HEAD:CHANGELOG.md > "$PAGE_CHECK/CHANGELOG.md"
+    swift scripts/make-changelog-page.swift "$PAGE_CHECK/CHANGELOG.md" "$PAGE_CHECK/changelog.html" >/dev/null
+    if ! git show HEAD:website/changelog.html 2>/dev/null | cmp -s - "$PAGE_CHECK/changelog.html"; then
+        echo "website/changelog.html in the last commit doesn't match CHANGELOG.md: run swift scripts/make-changelog-page.swift and commit it." >&2
+        exit 1
+    fi
+    rm -rf "$PAGE_CHECK"
     if [[ "$(git branch --show-current)" != "main" ]]; then
         echo "Releases are made from main." >&2
         exit 1
@@ -194,8 +216,10 @@ if [[ "$MODE" == "--dist" ]]; then
 
     # Bridge checks for releases tagged bridge-v<version> and updates itself from the zip (AppUpdate.swift).
     if [[ "$RELEASE" == 1 ]]; then
+        NOTES="dist/notes-${VERSION}.md"
+        { changelog_notes < CHANGELOG.md; printf '\n[Every version](https://bridge.olikab.com/changelog)\n'; } > "$NOTES"
         gh release create "bridge-v${VERSION}" "$ZIP" "$DMG" --target "$BRIDGE_RELEASE_COMMIT" \
-            --repo "$UPDATE_REPO" --title "Bridge ${VERSION}" --generate-notes
+            --repo "$UPDATE_REPO" --title "Bridge ${VERSION}" --notes-file "$NOTES"
         echo "Released Bridge ${VERSION} on $UPDATE_REPO; running copies offer the update within six hours, or at once from Settings."
 
         # `brew install --cask olikab/tap/bridge` installs the zip just released, so the tap's cask gets

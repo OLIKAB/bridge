@@ -114,6 +114,8 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--violet); outlin
 .meta { margin-top: 14px; font-size: 13px; color: rgba(244,244,247,.6); text-shadow: 0 1px 12px rgba(0,0,0,.5) }
 .watch { border: 0; background: none; padding: 0; cursor: pointer; color: rgba(244,244,247,.8); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(244,244,247,.35) }
 .watch:hover { color: var(--ink) }
+/* The changelog sits beside the demo as the second thing to look at before installing, in the same quiet link. */
+.meta .news { margin-left: 10px; color: rgba(244,244,247,.8); text-decoration-color: rgba(244,244,247,.35) }
 .meta a { color: inherit; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(244,244,247,.3) }
 .meta a:hover { color: var(--ink) }
 .trust { margin-top: 6px }
@@ -173,7 +175,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--violet); outlin
         <code><span class="dim">brew trust --tap olikab/tap &amp;&amp;</span> brew install olikab/tap/bridge</code>
         <span class="copy" aria-hidden="true"><svg class="idle"><use href="#i-copy"/></svg><svg class="done"><use href="#i-done"/></svg></span>
       </button>
-      <p class="meta"><span id="meta">Free, for macOS 14 or later.</span> <button class="watch" id="watch">Watch the demo</button></p>
+      <p class="meta"><span id="meta">Free, for macOS 14 or later.</span> <button class="watch" id="watch">Watch the demo</button> <a class="news" href="/changelog">What's new</a></p>
       <!-- What a developer checks before installing a menu bar app: can I read the code, and does it phone home. -->
       <p class="meta trust"><a href="https://github.com/OLIKAB/bridge">Open source</a> (MIT). One anonymous ping a day, <a href="https://github.com/OLIKAB/bridge#install">off in Settings</a>.</p>
       <div class="stage">

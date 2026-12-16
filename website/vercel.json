@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
   "redirects": [
     { "source": "/download", "destination": "https://bridge-usage.olikab.workers.dev/download", "statusCode": 302 }
   ],
