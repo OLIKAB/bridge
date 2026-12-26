@@ -51,6 +51,9 @@ struct RepoStatus: Equatable {
     /// nil before the first commit.
     var head: String?
     var upstream: String?
+    /// The branch has an upstream that no longer exists, usually deleted on the host after a merge. Git
+    /// still names it but leaves out the counts, which read as nothing to push; `Repository` counts instead.
+    var isUpstreamGone = false
     var ahead = 0
     var behind = 0
     var files: [FileChange] = []
@@ -61,6 +64,7 @@ struct RepoStatus: Equatable {
     /// Parses `git status --porcelain=v2 --branch -z`.
     static func parse(_ text: String) -> RepoStatus {
         var status = RepoStatus()
+        var hasCounts = false
         var tokens = text.split(separator: "\0").map(String.init)[...]
         while let token = tokens.popFirst() {
             let fields = { (count: Int) in token.split(separator: " ", maxSplits: count - 1, omittingEmptySubsequences: false).map(String.init) }
@@ -73,6 +77,7 @@ struct RepoStatus: Equatable {
                 case "branch.head": status.branch = parts[2] == "(detached)" ? nil : parts[2]
                 case "branch.upstream": status.upstream = parts[2]
                 case "branch.ab":
+                    hasCounts = true
                     let ab = parts[2].split(separator: " ")
                     if ab.count == 2 {
                         status.ahead = Int(ab[0].dropFirst()) ?? 0
@@ -99,6 +104,8 @@ struct RepoStatus: Equatable {
                 break
             }
         }
+        // Before the first commit there are no counts either.
+        status.isUpstreamGone = status.upstream != nil && status.head != nil && !hasCounts
         status.files.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         return status
     }

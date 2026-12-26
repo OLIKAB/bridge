@@ -153,9 +153,8 @@ final class AppUpdate: ObservableObject {
         guard info["CFBundleShortVersionString"] as? String == version else {
             throw GitError(message: "The download is a different version than \(version)")
         }
-        let verify = Subprocess.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", new.path], in: folder.path, environment: nil, timeout: 60)
-        guard verify.succeeded else { throw GitError(message: "The update's signature isn't valid") }
-        guard let team = teamIdentifier(of: current), teamIdentifier(of: new) == team else {
+        guard let team = teamIdentifier(of: current), let identifier = Bundle.main.bundleIdentifier,
+              isSigned(new, byTeam: team, identifier: identifier) else {
             throw GitError(message: "The update isn't signed by the same developer as this copy")
         }
         guard FileManager.default.isWritableFile(atPath: current.deletingLastPathComponent().path) else {
@@ -164,13 +163,24 @@ final class AppUpdate: ObservableObject {
         return new
     }
 
-    /// The signing team, from `codesign -dv` ("TeamIdentifier=…", "not set" for ad-hoc signatures).
+    /// The team this copy is signed by; nil for an ad-hoc signature.
     nonisolated private static func teamIdentifier(of app: URL) -> String? {
-        let result = Subprocess.run("/usr/bin/codesign", ["-dv", "--verbose=2", app.path], in: "/", environment: nil, timeout: 30)
-        let output = result.stdout + result.stderr
-        guard let line = output.split(separator: "\n").first(where: { $0.hasPrefix("TeamIdentifier=") }) else { return nil }
-        let team = String(line.dropFirst("TeamIdentifier=".count))
-        return team == "not set" ? nil : team
+        var code: SecStaticCode?
+        var info: CFDictionary?
+        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return nil }
+        return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
+    }
+
+    /// Whether the app has a valid signature, from a certificate Apple gave that team. codesign decides,
+    /// by a requirement: reading the team out of what `codesign -dv` prints let the app decide, as it prints
+    /// the app's own identifier first, line breaks and all.
+    nonisolated static func isSigned(_ app: URL, byTeam team: String, identifier: String) -> Bool {
+        let isPlain = { (text: String) in !text.isEmpty && text.utf8.allSatisfy { $0 < 128 } && !text.contains { "\"\\\r\n".contains($0) } }
+        guard isPlain(team), isPlain(identifier) else { return false }
+        let requirement = "=anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"\(identifier)\""
+        return Subprocess.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R", requirement, app.path],
+                              in: "/", environment: nil, timeout: 60).succeeded
     }
 
     /// A script, started now and outliving Bridge, that waits for it to quit, moves the old copy aside,

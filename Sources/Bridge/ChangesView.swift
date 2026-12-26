@@ -46,7 +46,13 @@ struct ChangesView: View {
                 List(selection: $state.files) {
                     ForEach(files) { file in
                         FileRow(file: file) {
-                            Task { await repo.setStaged([file], file.staging != .all) }
+                            Task {
+                                if file.isConflicted {
+                                    await repo.markResolved([file])
+                                } else {
+                                    await repo.setStaged([file], file.staging != .all)
+                                }
+                            }
                         }
                         .copiedConfirmation(copies[file.id] ?? 0)
                         .panelListRow(isSelected: state.files.contains(file.id))
@@ -72,7 +78,7 @@ struct ChangesView: View {
                     return .handled
                 }
                 .onDeleteCommand {
-                    if !selectedFiles.isEmpty { pendingDiscard = selectedFiles }
+                    pendingDiscard = selectedFiles.filter { !$0.isConflicted }
                 }
                 // ⌘C copies the selected files' paths, one per line, as Finder and Xcode copy what's selected.
                 .onCopyCommand {
@@ -125,12 +131,21 @@ struct ChangesView: View {
 
     @ViewBuilder
     private func menu(for selected: [FileChange]) -> some View {
-        let anyUnstaged = selected.contains { $0.staging != .all }
-        // The shortcuts are shown for discovery; they work in the list without the menu (see `body`).
-        Button(anyUnstaged ? "Stage" : "Unstage") { Task { await repo.setStaged(selected, anyUnstaged) } }
-            .keyboardShortcut(.space, modifiers: [])
-        Button(selected.count == 1 ? "Discard changes…" : "Discard \(selected.count) changes…") { pendingDiscard = selected }
-            .keyboardShortcut(.delete, modifiers: [])
+        // A conflicted file is only ever marked resolved: staging or discarding it would settle the
+        // conflict one way without saying which.
+        let conflicted = selected.filter(\.isConflicted)
+        let settled = selected.filter { !$0.isConflicted }
+        if !conflicted.isEmpty {
+            Button("Mark as resolved") { Task { await repo.markResolved(conflicted) } }
+        }
+        if !settled.isEmpty {
+            let anyUnstaged = settled.contains { $0.staging != .all }
+            // The shortcuts are shown for discovery; they work in the list without the menu (see `body`).
+            Button(anyUnstaged ? "Stage" : "Unstage") { Task { await repo.setStaged(settled, anyUnstaged) } }
+                .keyboardShortcut(.space, modifiers: [])
+            Button(settled.count == 1 ? "Discard changes…" : "Discard \(settled.count) changes…") { pendingDiscard = settled }
+                .keyboardShortcut(.delete, modifiers: [])
+        }
         // New files that shouldn't be committed (build output, a local .env) are the usual reason to
         // right-click one; GitHub Desktop offers the same two.
         if selected.allSatisfy(\.isUntracked) {
@@ -186,6 +201,7 @@ struct ChangesView: View {
 private struct OperationBanner: View {
     @ObservedObject var repo: Repository
     let operation: RepoOperation
+    @State private var confirmsAbort = false
 
     var body: some View {
         let conflicts = repo.status?.conflictCount ?? 0
@@ -194,16 +210,22 @@ private struct OperationBanner: View {
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.orange)
             Text(conflicts > 0
-                 ? "Resolve \(conflicts == 1 ? "1 conflicted file" : "\(conflicts) conflicted files") in your editor, then stage them."
+                 ? "Resolve \(conflicts == 1 ? "1 conflicted file" : "\(conflicts) conflicted files") in your editor, then tick \(conflicts == 1 ? "it" : "them") as resolved."
                  : "All conflicts are resolved.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack {
-                Button("Abort \(operation.rawValue.lowercased())") { Task { await repo.abortOperation() } }
+                Button("Abort \(operation.rawValue.lowercased())…") { confirmsAbort = true }
                 Button("Continue") { Task { await repo.continueOperation() } }
                     .disabled(conflicts > 0)
             }
             .controlSize(.small)
+            .disabled(repo.activity != nil)
+            .confirmationDialog("Abort the \(operation.rawValue.lowercased())?", isPresented: $confirmsAbort) {
+                Button("Abort \(operation.rawValue.lowercased())", role: .destructive) { Task { await repo.abortOperation() } }
+            } message: {
+                Text("The branch goes back to how it was before. Copies of the files you resolved or edited are put in the Trash.")
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -238,11 +260,8 @@ private struct FileRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if file.isConflicted {
-                Image(systemName: "square").foregroundStyle(.tertiary).font(.system(size: 14))
-            } else {
-                StageCheckbox(staging: file.staging, action: toggle)
-            }
+            StageCheckbox(staging: file.staging, help: file.isConflicted ? "Mark as resolved" : nil,
+                          label: file.isConflicted ? "Resolved" : "Staged", action: toggle)
             PathLabel(directory: file.directory, fileName: file.fileName)
             Spacer(minLength: 4)
             KindBadge(kind: file.kind)

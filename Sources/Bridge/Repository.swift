@@ -180,6 +180,8 @@ final class Repository: ObservableObject, Identifiable {
     private var needsRefresh = false
     /// What the changed files looked like on disk at the last refresh; see `worktreeStamp`.
     private var lastWorktreeStamp: Int?
+    /// Commits not pushed on a branch that was deleted on the remote, and what they were counted for.
+    private var goneUpstream: (key: String, ahead: Int)?
     private var loadedWebPage = false
     /// Branch and upstream at the last pull request lookup, so file changes don't trigger one.
     private var pullRequestKey: String?
@@ -225,7 +227,11 @@ final class Repository: ObservableObject, Identifiable {
         return !status.files.isEmpty || status.ahead > 0 || canPublish
     }
 
-    var canPublish: Bool { status?.branch != nil && status?.upstream == nil && remote != nil && status?.head != nil }
+    /// A branch the remote doesn't have: never pushed, or deleted there with commits here that it lacks.
+    var canPublish: Bool {
+        guard let status, status.branch != nil, status.head != nil, remote != nil else { return false }
+        return status.upstream == nil || (status.isUpstreamGone && status.ahead > 0)
+    }
 
     /// The git host the repository is on (GitHub, GitLab), from its remote's web page; nil elsewhere.
     var host: (any GitHost)? { GitHosts.host(for: webPage) }
@@ -321,9 +327,21 @@ final class Repository: ObservableObject, Identifiable {
         // Every assignment to a @Published property redraws the panel and the window, even with the
         // same value, and this runs on every file change; so only what actually changed is assigned.
         var changed = false
-        if s.succeeded, case let new = RepoStatus.parse(s.stdout), new != status {
-            status = new
-            changed = true
+        if s.succeeded {
+            var new = RepoStatus.parse(s.stdout)
+            if new.isUpstreamGone {
+                // Counted again only when HEAD or a branch has moved, not on every file change.
+                let key = "\(new.head ?? "")\u{1f}\(b.stdout)"
+                if goneUpstream?.key != key {
+                    let remote = r.stdout.split(separator: "\n").map(String.init)
+                    goneUpstream = (key, await workingTree.unpushedCount(remote: remote.contains("origin") ? "origin" : remote.first ?? "origin"))
+                }
+                new.ahead = goneUpstream?.ahead ?? 0
+            }
+            if new != status {
+                status = new
+                changed = true
+            }
         }
         let stats = n.succeeded ? Self.parseNumstat(n.stdout) : nil
         if stats?.added != lineStats?.added || stats?.removed != lineStats?.removed {
@@ -424,8 +442,10 @@ final class Repository: ObservableObject, Identifiable {
 
     /// Commits on HEAD that the upstream doesn't have yet.
     func unpushedShas() async -> Set<String> {
-        let range = status?.upstream != nil ? "@{upstream}..HEAD" : remote.map { "HEAD --not --remotes=\($0)" }
-        guard status?.head != nil, let range else { return [] }
+        let isGone = status?.isUpstreamGone == true
+        let range = status?.upstream != nil && !isGone ? "@{upstream}..HEAD" : remote.map { "HEAD --not --remotes=\($0)" }
+        // A deleted branch whose work was squash merged has commits no remote has, but nothing to push.
+        guard status?.head != nil, let range, !isGone || (status?.ahead ?? 0) > 0 else { return [] }
         let text = (try? await git(["rev-list"] + range.split(separator: " ").map(String.init))) ?? ""
         return Set(text.split(separator: "\n").map(String.init))
     }
@@ -609,16 +629,10 @@ final class Repository: ObservableObject, Identifiable {
 
     /// Commits what is staged, or everything if nothing is.
     func commit(summary: String, description: String) async -> Bool {
-        await perform(.committing) {
-            // Ask git rather than trust `status`: something staged in Terminal a moment ago isn't in it yet.
-            let staged = await Git.run(["diff", "--cached", "--quiet"], in: path)
-            if staged.status == 0 { try await git(["add", "--all"], timeout: Self.worktreeTimeout) }
-            var args = ["commit", "-m", summary]
-            if !description.isEmpty { args += ["-m", description] }
-            // Hooks like lint-staged can take a while, and stash and restore the working tree meanwhile.
-            try await git(args, timeout: Self.worktreeTimeout)
-        }
+        await perform(.committing) { try await workingTree.commit(summary: summary, description: description) }
     }
+
+    private var workingTree: WorkingTree { WorkingTree(path: path, timeout: Self.worktreeTimeout) }
 
     /// Asks Claude for a message describing what `commit` would commit: the staged changes, or everything if nothing is staged.
     func suggestCommitMessage() async -> (summary: String, description: String)? {
@@ -651,10 +665,9 @@ final class Repository: ObservableObject, Identifiable {
 
     func setStaged(_ files: [FileChange], _ staged: Bool) async {
         // Staging a conflicted file marks it resolved, and Continue would then commit the conflict
-        // markers. Staging all or a selection leaves those out; they're staged one at a time, once resolved.
-        let files = staged ? files.filter { !$0.isConflicted } : files
-        guard !files.isEmpty else { return }
-        let paths = files.flatMap { [$0.originalPath, $0.path].compactMap { $0 } }
+        // markers. Staging all or a selection leaves those out; they have `markResolved`.
+        let paths = staged ? ChangePaths.toStage(files) : ChangePaths.toUnstage(files)
+        guard !paths.isEmpty else { return }
         await perform(.working) {
             if staged {
                 try await git(["add", "--all", "--"] + paths, timeout: Self.worktreeTimeout)
@@ -666,36 +679,14 @@ final class Repository: ObservableObject, Identifiable {
         }
     }
 
-    /// Throws away local changes. The current contents go to the Trash first, so nothing is lost for good.
-    func discard(_ files: [FileChange]) async {
-        await perform(.working) {
-            for file in files {
-                try moveToTrash(file.path, keepCopy: !file.isUntracked && file.index != "A")
-            }
-            let tracked = files.filter { !$0.isUntracked && $0.index != "A" }
-            let added = files.filter { $0.index == "A" }
-            if !added.isEmpty {
-                try await git(["rm", "--cached", "-r", "-q", "--force", "--"] + added.map(\.path), timeout: Self.worktreeTimeout)
-            }
-            if !tracked.isEmpty {
-                let paths = tracked.flatMap { [$0.originalPath, $0.path].compactMap { $0 } }
-                try await git(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + paths, timeout: Self.worktreeTimeout)
-            }
-        }
+    /// Tells git the conflicts in these files are resolved, unless one still has conflict markers.
+    func markResolved(_ files: [FileChange]) async {
+        await perform(.working) { try await workingTree.markResolved(files) }
     }
 
-    /// Moves a file to the Trash, or for tracked files a copy of it (git restores the original).
-    private func moveToTrash(_ relativePath: String, keepCopy: Bool) throws {
-        let url = URL(fileURLWithPath: path).appendingPathComponent(relativePath)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        var target = url
-        if keepCopy {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            target = folder.appendingPathComponent(url.lastPathComponent)
-            try FileManager.default.copyItem(at: url, to: target)
-        }
-        try FileManager.default.trashItem(at: target, resultingItemURL: nil)
+    /// Throws away local changes, with what's lost in the Trash.
+    func discard(_ files: [FileChange]) async {
+        await perform(.working) { try await workingTree.discard(files) }
     }
 
     func switchTo(_ branch: Branch) async {
@@ -728,7 +719,7 @@ final class Repository: ObservableObject, Identifiable {
 
     func abortOperation() async {
         guard let operation else { return }
-        await perform(.working) { try await git(operation.abortArgs, timeout: Self.worktreeTimeout) }
+        await perform(.working) { try await workingTree.abort(operation) }
     }
 
     func continueOperation() async {

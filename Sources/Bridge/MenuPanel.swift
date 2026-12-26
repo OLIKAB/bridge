@@ -782,6 +782,7 @@ private struct RepoRow: View {
     /// The open row's line when nothing is going on: "Up to date on main, fetched 5 min ago".
     private var quietLine: String {
         var text = repo.remote == nil ? "Local only, on \(repo.currentBranch)" : "Up to date on \(repo.currentBranch)"
+        if repo.status?.isUpstreamGone == true, let remote = repo.remote { text = "Nothing to push, \(repo.currentBranch) is deleted on \(remote)" }
         if let fetched = repo.lastFetched { text += ", fetched \(fetched.relative)" }
         if let account = pushesAs { text += ", \(account)" }
         return text

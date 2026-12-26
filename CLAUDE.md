@@ -8,7 +8,7 @@ Bridge, a macOS menu bar app for developers: a Swift package (`Package.swift`, m
 
 The panel has two tabs: *Repos* (git repositories with quick commit/pull/push, plus a GitHub Desktop–style main window with changes, history, diffs; runs a repo's dev server in the background and opens a coding agent in the terminal) and *Servers* (processes listening on local ports, dev servers and Docker, with CPU/memory usage, favorites that can be started, restart/stop; code in `Sources/Bridge/Servers`).
 
-`swift test` runs a small test target (`Tests/BridgeTests`, Swift Testing) for logic whose mistakes hide something rather than look broken: what the status line shows (`StatusLineState`) and when an agent update is offered (`AgentUpdate.needsUpdate`, `isNewer`, `Installation`). Run it after touching those, and before a release. There is no linter.
+`swift test` runs a small test target (`Tests/BridgeTests`, Swift Testing) for logic whose mistakes hide something rather than look broken: what the status line shows (`StatusLineState`) when an agent update is offered (`AgentUpdate.needsUpdate`, `isNewer`, `Installation`), and what can lose work or run someone else's code: commit, stage, discard, conflicts and abort (`WorkingTree`, `ChangePaths`, against throwaway repositories), shell quoting (`DevWorkspace.quoted`) and an update's signature (`AppUpdate.isSigned`). Run it after touching those, and before a release. There is no linter.
 
 ## Commands
 

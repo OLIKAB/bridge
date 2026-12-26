@@ -425,7 +425,9 @@ public struct Warp: TerminalApp {
 
     /// A TOML basic string: quoted, with backslashes and quotes escaped.
     private static func tomlString(_ text: String) -> String {
-        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        // Literal, or a quote with an accent after it isn't found (see `DevWorkspace.quoted`).
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\", options: .literal)
+            .replacingOccurrences(of: "\"", with: "\\\"", options: .literal) + "\""
     }
 }
 

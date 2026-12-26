@@ -246,6 +246,6 @@ enum Restarter {
     }
 
     private static func shellQuote(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        DevWorkspace.alwaysQuoted(text)
     }
 }

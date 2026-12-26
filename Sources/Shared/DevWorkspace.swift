@@ -503,14 +503,32 @@ public enum DevWorkspace {
         "\(say(command)) && \(command)"
     }
 
+    /// `text` as one word for the shell, left as it is when it's plain ASCII with nothing the shell reads.
+    /// Goes by Unicode scalars, never by `Character`: some letters join with the character after them,
+    /// so a `;` or `$` behind one counted as a letter and went out unquoted, and a `'` with an accent
+    /// after it wasn't found and ended the quotes. A folder or skill in a cloned repository can be
+    /// named that way.
     public static func quoted(_ text: String) -> String {
-        guard text.contains(where: { !($0.isLetter || $0.isNumber || "._-/".contains($0)) }) else { return text }
-        return "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let isPlain = text.unicodeScalars.allSatisfy { scalar in
+            switch scalar {
+            case "a"..."z", "A"..."Z", "0"..."9", ".", "_", "-", "/": true
+            default: false
+            }
+        }
+        return isPlain && !text.isEmpty ? text : alwaysQuoted(text)
+    }
+
+    /// `text` in single quotes, also when it doesn't need them.
+    public static func alwaysQuoted(_ text: String) -> String {
+        var quoted = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar == "'" { quoted.append(contentsOf: "'\\''".unicodeScalars) } else { quoted.append(scalar) }
+        }
+        return "'" + String(quoted) + "'"
     }
 
     /// A shell command that prints a status line, so a silent install or build doesn't look stuck.
     public static func say(_ message: String) -> String {
-        let quoted = "\u{1B}[2m▸ \(message)\u{1B}[0m".replacingOccurrences(of: "'", with: "'\\''")
-        return "printf '%s\\n' '\(quoted)'"
+        "printf '%s\\n' " + alwaysQuoted("\u{1B}[2m▸ \(message)\u{1B}[0m")
     }
 }

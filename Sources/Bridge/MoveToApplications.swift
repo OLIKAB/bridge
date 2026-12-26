@@ -86,7 +86,7 @@ enum MoveToApplications {
     }
 
     private static func quoted(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        DevWorkspace.alwaysQuoted(text)
     }
 
     /// Where a translocated app really is (Downloads, the disk image), or nil when it isn't translocated.

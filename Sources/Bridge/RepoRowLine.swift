@@ -180,7 +180,7 @@ struct RepoRowLine: View {
             badgeButton(help: "Pull", isShown: (status?.behind ?? 0) > 0, isEnabled: steps.contains(.pull), action: { SyncStep.pull.perform(on: repo) }) {
                 RollingCount(value: status?.behind ?? 0) { Text(verbatim: "↓\($0)") }
             }
-            badgeButton(help: "Push", tint: .accentColor, isShown: (status?.ahead ?? 0) > 0, isEnabled: steps.contains(.push), action: { SyncStep.push.perform(on: repo) }) {
+            badgeButton(help: "Push", tint: .accentColor, isShown: (status?.ahead ?? 0) > 0, isEnabled: steps.contains(.push) || steps.contains(.publishBranch), action: { SyncStep.push.perform(on: repo) }) {
                 RollingCount(value: status?.ahead ?? 0) { Text(verbatim: "↑\($0)") }
             }
             if repo.activity != nil {
