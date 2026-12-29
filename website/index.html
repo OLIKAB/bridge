@@ -133,7 +133,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--violet); outlin
 .demo { animation: settle 1s cubic-bezier(.2,.8,.2,1) both .15s }
 @keyframes settle { from { opacity: 0; transform: translateY(14px) } }
 
-/* The whole demo, 36 seconds, over the page. */
+/* The whole demo, 37 seconds, over the page. */
 .lightbox { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(3,3,6,.82); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); opacity: 0; pointer-events: none; transition: opacity .3s }
 .lightbox.open { opacity: 1; pointer-events: auto }
 .lightbox video { width: min(90vw, 1280px, calc((100vh - 120px) * 1.6)); border-radius: 14px; box-shadow: 0 0 0 1px rgba(255,255,255,.12), 0 40px 120px rgba(0,0,0,.7) }
@@ -180,13 +180,13 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--violet); outlin
       <p class="meta trust"><a href="https://github.com/OLIKAB/bridge">Open source</a> (MIT). One anonymous ping a day, <a href="https://github.com/OLIKAB/bridge#install">off in Settings</a>.</p>
       <div class="stage">
         <!-- A click on the loop plays the whole demo. -->
-        <button class="demo" id="demo" aria-label="Watch the whole demo: Claude writes a commit message, the change is committed and pushed, and the dev server starts">
+        <button class="demo" id="demo" aria-label="Watch the whole demo: Claude writes a commit message, the change is committed and pushed, the dev server starts and shows among the servers">
           <!-- Tall, narrow screens get the panel alone, close enough to read; the browser picks by the media query. -->
-          <video id="loop" autoplay muted loop playsinline preload="auto" poster="assets/demo.jpg" aria-hidden="true">
-            <source src="assets/demo-mobile.webm" type="video/webm" media="(max-aspect-ratio: 4/5)">
-            <source src="assets/demo-mobile.mp4" type="video/mp4" media="(max-aspect-ratio: 4/5)">
-            <source src="assets/demo.webm" type="video/webm">
-            <source src="assets/demo.mp4" type="video/mp4">
+          <video id="loop" autoplay muted loop playsinline preload="auto" poster="assets/demo.jpg?v=2" aria-hidden="true">
+            <source src="assets/demo-mobile.webm?v=2" type="video/webm" media="(max-aspect-ratio: 4/5)">
+            <source src="assets/demo-mobile.mp4?v=2" type="video/mp4" media="(max-aspect-ratio: 4/5)">
+            <source src="assets/demo.webm?v=2" type="video/webm">
+            <source src="assets/demo.mp4?v=2" type="video/mp4">
           </video>
         </button>
       </div>
@@ -195,7 +195,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--violet); outlin
 
 <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Bridge demo">
   <button class="close" id="close">Close</button>
-  <video id="full" controls playsinline preload="none" poster="assets/demo.jpg" src="assets/demo-full.mp4?v=2"></video>
+  <video id="full" controls playsinline preload="none" poster="assets/demo.jpg?v=2" src="assets/demo-full.mp4?v=3"></video>
 </div>
 
 <script>
@@ -205,7 +205,7 @@ sky();
 // With reduced motion the recording stays a still picture.
 const loop = document.getElementById('loop');
 // The poster that goes with the source the browser picked.
-if (matchMedia('(max-aspect-ratio: 4/5)').matches) loop.poster = 'assets/demo-mobile.jpg';
+if (matchMedia('(max-aspect-ratio: 4/5)').matches) loop.poster = 'assets/demo-mobile.jpg?v=2';
 if (reduce) { loop.removeAttribute('autoplay'); loop.pause() }
 
 // The whole demo in a lightbox, from the link or a click on the loop; Esc or a click outside closes it,
