@@ -2,13 +2,15 @@
 
 <h1 align="center">Bridge</h1>
 
-<p align="center">Your repositories, dev servers and coding agents, one click away in the macOS menu bar.</p>
+<p align="center">See every coding agent you have running, and which one needs you, next to your repositories and dev servers in the macOS menu bar.</p>
 
 <p align="center"><a href="LICENSE"><img src="https://img.shields.io/github/license/OLIKAB/bridge" alt="License: MIT"></a></p>
 
-<p align="center"><img src="docs/demo.gif" width="640" alt="Bridge's panel: Claude writes the commit message, the change is committed and pushed, and the dev server starts"></p>
+<p align="center"><img src="docs/demo.gif" width="640" alt="Bridge's panel: two Claude Code sessions in a repository, one waiting for an answer; Claude writes a commit message, the change is committed and pushed, the dev server starts and shows in Servers"></p>
 
 ## What it does
+
+**Agents.** Claude Code and Codex sessions you have open show in their repository's row: working, idle or waiting for you. Click one to go to its terminal. The usage left on your plan sits at the top of the panel.
 
 **Repos.** Every git repository you work in, with what's going on in each: local changes, commits to push or pull, a running dev server, an agent session. Commit, pull and push from the panel, have your coding agent write the commit message, start the project's dev server in the background, or open the agent in your terminal. A main window adds changes, history and diffs.
 
@@ -42,7 +44,7 @@ No dependencies beyond Xcode's command line tools. `build.sh` signs with your Ap
 
 ## Claude Code usage left
 
-With Claude Code, the top line of the panel can show how much of your plan's 5-hour and weekly limits is left. Claude Code has no command that prints this, but it hands the limits to your [status line](https://code.claude.com/docs/en/statusline) script, so the script saves them for Bridge. Add this to your status line script (it needs `jq`):
+With Claude Code, the top of the panel can show how much of your plan's 5-hour and weekly limits is left. Claude Code has no command that prints this, but it hands the limits to your [status line](https://code.claude.com/docs/en/statusline) script, so the script saves them for Bridge. Add this to your status line script (it needs `jq`):
 
 ```sh
 input=$(cat)
